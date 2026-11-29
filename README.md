@@ -179,14 +179,13 @@ Rig extent:
 - Every rig spans the whole boulevard, junction 719 stop line to junction 532
   stop line, X approximately -88.6 to 83.1 (~172 m, center -2.75). The first and
   last radar sit on the stop lines.
-- 8 or more radars in total: each row is spread end to end, so equal rows pair
-  up across the road.
-- Fewer than 8 radars: the rows are staggered (S N S N ...), e.g. 2 + 2 at
-  x -88.6, -31.4, 25.9, 83.1.
+- Both rows use the same along-road stations, so equal counts line up in
+  pairs across the road.
 - No radar stands on an active road: any position within 1 m of a driving lane
   (the side streets at junctions 189 and 841) slides along its row to the
   nearest clear spot (`DATASET_RADAR_ROAD_CLEARANCE_M`).
-- Y range: approximately 5.4 to 36.0 (radar rows at y 0.2 and 41.2)
+- Driving lanes span about y 11.4 to 30.0. Each radar row sits 10 m outside
+  that edge (rows at y 1.4 and 40.0).
 - The overview camera stays on the original stretch for every radar count.
 
 Spawn exclusion: no SUMO vehicle, bicycle or pedestrian spawns or despawns inside
@@ -205,7 +204,7 @@ the layout code:
 | `DATASET_RIG_ANCHOR_Y`     | 20.7            | Center Y position                  |
 | `DATASET_RIG_HEADING_DEG`  | 0.0             | Rig heading                        |
 | `DATASET_RIG_LENGTH_M`     | 171.7           | Coverage length                    |
-| `DATASET_RIG_HALF_WIDTH_M` | 20.5            | Distance from center to radar rows |
+| `DATASET_RIG_HALF_WIDTH_M` | 19.3            | Distance from center to radar rows (10 m outside the driving lanes) |
 | `DATASET_RIG_HEIGHT_M`     | 3.0             | Radar mounting height              |
 | `DATASET_RADARS_SOUTH`     | 4               | Radars on the south row            |
 | `DATASET_RADARS_NORTH`     | 4               | Radars on the north row            |

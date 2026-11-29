@@ -39,6 +39,18 @@ The SUMO network is already built. Only rebuild it if you change the .xodr:
 
 ## 2. Scenarios
 
+To see where traffic can travel, run this with CARLA open on `Town10HD_Opt`.
+**Cyan** marks vehicle and bicycle lanes. **Amber** marks pedestrian paths,
+crosswalks, and outlines of walking areas. The overlay shows network access
+across the map, regardless of which scenario is running.
+
+```bash
+python traffic/show_sumo_access.py --overview --duration 300
+```
+
+`--overview` moves the spectator overhead. Omit it to keep your current view.
+The debug lines expire after the requested number of simulation seconds.
+
 | # | Scenario | # | Scenario |
 |---|---|---|---|
 | 1 | Free flow | 7 | Aggressive lane changing |

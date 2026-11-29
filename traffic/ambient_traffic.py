@@ -53,7 +53,7 @@ the zone.
 SPAWN EXCLUSION ZONE
 --------------------
 The radar rig spans the whole boulevard: junction 719 stop line (CARLA x -88.6)
-to junction 532 stop line (x 83.1), between the radar rows (y 0.2 .. 41.2).
+to junction 532 stop line (x 83.1), between the radar rows (y 1.4 .. 40.0).
 No vehicle or pedestrian may spawn or despawn inside that box grown by
 SPAWN_EXCLUSION_MARGIN_M. check_spawn_exclusion() verifies a finished route
 file against it. Mirrors dataset/capture/radar_layout.py -- keep in sync.
@@ -151,8 +151,8 @@ STRETCH_PED_CORRIDORS = [
 # Full radar-monitored road. Mirrors dataset/capture/radar_layout.py.
 RADAR_ZONE_X_WEST = -88.6     # west end of edge 18 (junction 719 stop line)
 RADAR_ZONE_X_EAST = 83.1      # east end of edge 21 (junction 532 stop line)
-RADAR_ZONE_Y_SOUTH = 0.2      # radar row (rig anchor y 20.7 - half width 20.5)
-RADAR_ZONE_Y_NORTH = 41.2     # radar row (rig anchor y 20.7 + half width 20.5)
+RADAR_ZONE_Y_SOUTH = 1.4      # radar row (rig anchor y 20.7 - half width 19.3)
+RADAR_ZONE_Y_NORTH = 40.0     # radar row (rig anchor y 20.7 + half width 19.3)
 SPAWN_EXCLUSION_MARGIN_M = 10.0
 # Boulevard edges fully inside the zone. Never used as an ambient endpoint.
 RADAR_ZONE_EDGES = {"18", "19", "20", "21", "-18", "-19", "-20", "-21"}

@@ -18,6 +18,7 @@ from traffic.carla_sync import (
     sumo_to_carla_xy_yaw,
 )
 
+from .actor_animation import WalkingAnimation, WheelAnimation
 from .actor_clearance import Footprint, catch_up, rotation_padding
 
 
@@ -41,6 +42,7 @@ class ActorMirror:
         self._role_prefix = f"{ROLE_PREFIX}{uuid4().hex}:"
         self._actors: dict[ActorKey, int] = {}
         self._boxes: dict[ActorKey, carla.BoundingBox] = {}
+        self._animations: dict[ActorKey, WalkingAnimation | WheelAnimation] = {}
         self._held: set[ActorKey] = set()
         self._visible: set[ActorKey] = set()
         # A failed actor stays out of CARLA until its ID leaves the SUMO domain.
@@ -84,6 +86,7 @@ class ActorMirror:
     def _forget(self, key):
         self._actors.pop(key, None)
         self._boxes.pop(key, None)
+        self._animations.pop(key, None)
         self._held.discard(key)
         self._geometry.forget_actor_geometry(*key)
 
@@ -256,15 +259,29 @@ class ActorMirror:
                 height = self._boxes[key].extent.z
                 self._geometry.set_walker_height(sumo_id, height)
                 poses[key].location += carla.Location(z=height - PED_DEFAULT_HALF_HEIGHT)
+                self._animations[key] = WalkingAnimation(actor)
+            else:
+                self._animations[key] = WheelAnimation(actor)
 
         self._discard_failed(failures)
-        updates = self._plan_updates(snapshot, poses, set(spawned) & self._actors.keys())
+        spawned_keys = set(spawned) & self._actors.keys()
+        updates = self._plan_updates(snapshot, poses, spawned_keys)
         failures = {}
         for (key, command), response in zip(updates, self._apply([command for _, command in updates])):
             if response.error:
                 reason = f"{type(command).__name__} failed: {response.error}"
                 failures.setdefault(key, reason)
         self._discard_failed(failures)
+
+        # Advance animation only for admitted moves. The staged spawn pose is
+        # outside traffic and must never count as travel for a new actor.
+        targets = {key: command.transform for key, command in updates
+                   if isinstance(command, carla.command.ApplyTransform)}
+        for key, animation in self._animations.items():
+            if key in spawned_keys or (key not in targets and key[0] == "vehicle"):
+                continue
+            start = snapshot.find(self._actors[key]).get_transform()
+            animation.advance(start, targets.get(key), self._session.fixed_delta_s)
         return vehicle_count
 
     def close(self):
@@ -281,4 +298,5 @@ class ActorMirror:
             self._destroy(sorted(owned))
             self._actors.clear()
             self._boxes.clear()
+            self._animations.clear()
             self._held.clear()
