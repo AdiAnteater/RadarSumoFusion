@@ -300,7 +300,9 @@ def write_sumocfg(net_file: str, route_file: str, add_files: list,
     seed: handed to SUMO so a run is reproducible end to end, not just in its
     ambient gateway pairing.
     """
-    add_str = ",".join(add_files)
+    from xml.sax.saxutils import quoteattr
+
+    add_str = quoteattr(",".join(add_files))
     processing = [
         '    <processing>',
         '        <collision.action value="warn"/>',
@@ -338,9 +340,9 @@ def write_sumocfg(net_file: str, route_file: str, add_files: list,
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<configuration>',
         '    <input>',
-        '        <net-file value="' + net_file + '"/>',
-        '        <route-files value="' + route_file + '"/>',
-        '        <additional-files value="' + add_str + '"/>',
+        f'        <net-file value={quoteattr(net_file)}/>',
+        f'        <route-files value={quoteattr(route_file)}/>',
+        f'        <additional-files value={add_str}/>',
         '    </input>',
         '    <time>',
         '        <begin value="0"/>',

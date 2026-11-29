@@ -27,13 +27,15 @@ class _PendingFrame:
 
 
 class CaptureWriter:
-    def __init__(self, directory: Path, radar_ids: dict[str, int], camera_id: int, camera_fov: float):
+    def __init__(self, directory: Path, radar_ids: dict[str, int],
+                 camera_id: int | None, camera_fov: float | None):
         self._directory = directory
         self._radar_ids = radar_ids
         self._camera_id = camera_id
         self._camera_fov = camera_fov
-        self._camera_folder = directory / "camera_frames" / f"camera_{camera_id}"
-        self._camera_folder.mkdir(parents=True)
+        if camera_id is not None:
+            self._camera_folder = directory / "camera_frames" / f"camera_{camera_id}"
+            self._camera_folder.mkdir(parents=True)
         self._queue: Queue[_PendingFrame | Event | None] = Queue(maxsize=MAX_QUEUED_FRAMES)
         # One permit covers a frame from submission through commit, including
         # work held by a PNG encoder. Account for the writer's active frame.
@@ -43,7 +45,7 @@ class CaptureWriter:
         self._error: Exception | None = None
         self._encoders = [
             Thread(target=self._encode_cameras, name=f"v2-camera-png-{index}", daemon=True)
-            for index in range(legacy.camera_encoder_threads_from_env())
+            for index in range(legacy.camera_encoder_threads_from_env() if camera_id is not None else 0)
         ]
         for encoder in self._encoders:
             encoder.start()

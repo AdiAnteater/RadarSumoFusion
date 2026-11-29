@@ -55,6 +55,20 @@ class CaptureOptions:
         if errors:
             raise ValueError(", ".join(errors))
 
+    def coverage(self, radius):
+        if self.rig is None or radius is None:
+            return ()
+        coverage = []
+        for radar in self.rig.radars:
+            reach = legacy.radar_effective_max_depth_m(
+                radar.range_m or legacy.RADAR_MAX_RANGE_M,
+                radar.horizontal_fov_deg, radar.vertical_fov_deg,
+            )
+            coverage.append((radar.x, radar.y, max(radius, reach + 20.0)))
+        if self.rig.camera is not None:
+            coverage.append((self.rig.camera.x, self.rig.camera.y, radius))
+        return tuple(coverage)
+
 
 @contextmanager
 def open_sensor_rig(session, options: CaptureOptions):
@@ -307,6 +321,7 @@ def open_capture(session, options: CaptureOptions, *, scenario, seed, sumo_versi
                 DATASET_RIG_HEIGHT_M=str(options.height_m),
             )
         else:
+            metadata["rig_pose"] = {"layout": "custom"}
             radar_attributes = {
                 label: {
                     "range_m": float(sensor.attributes["range"]),

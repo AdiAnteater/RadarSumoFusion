@@ -37,6 +37,7 @@ import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
+from itertools import groupby
 from math import isfinite
 from pathlib import Path
 from xml.etree import ElementTree
@@ -76,6 +77,7 @@ class RunSpec:
     rig: RigSpec | None = None
     route_file: str = ""
     diverse_traffic: bool | None = None
+    site: str = ""
 
     @property
     def scenario_name(self) -> str:
@@ -91,8 +93,8 @@ class RunSpec:
         errs = []
         if self.rig is not None:
             errs.extend(self.rig.errors())
-        if self.duration < 5:
-            errs.append(f"duration must be >= 5 s (got {self.duration})")
+        if type(self.duration) not in (float, int) or not isfinite(self.duration) or self.duration < 5:
+            errs.append(f"duration must be a finite number >= 5 s (got {self.duration})")
         if self.diverse_traffic is not None and type(self.diverse_traffic) is not bool:
             errs.append("diverse_traffic must be true, false or null")
         if self.route_file:
@@ -167,6 +169,20 @@ class CampaignConfig:
     @property
     def radar_count(self) -> int:
         return int(self.radars_south) + int(self.radars_north)
+
+    def rig_description(self, rig: RigSpec | None) -> str:
+        if rig is None:
+            return f"Boulevard · {self.radar_count} radars + RGB"
+        count = len(rig.radars)
+        return f"Custom · {count} radar{'s' if count != 1 else ''}" + (" + RGB" if rig.camera else "")
+
+    def capture_count(self) -> int:
+        return sum(1 for _ in groupby(self.runs, key=lambda run: run.rig))
+
+    def run_diverse_traffic(self, run: RunSpec) -> bool:
+        if run.route_file:
+            return False
+        return self.diverse_traffic if run.diverse_traffic is None else run.diverse_traffic
 
     def validate(self) -> list:
         errs = []
@@ -393,7 +409,7 @@ def _stop_runner(proc, stop_file: Path, log, label: str) -> None:
 
 def run_campaign(cfg: CampaignConfig, log: list | None = None, on_event=None,
                  stop_event: threading.Event | None = None, *, carla_client=None) -> CampaignResult:
-    """Run every row of ``cfg`` into one capture. ``on_event(dict)`` receives
+    """Run every row of ``cfg``, starting a new capture when the rig changes. ``on_event(dict)`` receives
     progress (row status / capture state) for a UI; ``stop_event`` ends the
     campaign early (current row truncated, rest skipped, capture still labels).
     V2 callers can reuse a client connected to the configured CARLA endpoint.

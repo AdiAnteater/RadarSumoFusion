@@ -32,11 +32,10 @@ logger = logging.getLogger(__name__)
 
 
 class ActorMirror:
-    def __init__(self, session, connection, *, seed, render_radius, center=DEFAULT_CENTER_CARLA):
+    def __init__(self, session, connection, *, seed, render_radius, center=DEFAULT_CENTER_CARLA, coverage=()):
         self._session = session
         self._domains = {"vehicle": connection.vehicle, "walker": connection.person}
-        self._center = center
-        self._render_radius = render_radius if render_radius is not None else float("inf")
+        self._coverage = None if render_radius is None else coverage or ((*center, render_radius),)
         self._geometry = CarlaSyncManager(connection=connection, seed=seed)
         self._geometry.attach_world(session.world)
         self._role_prefix = f"{ROLE_PREFIX}{uuid4().hex}:"
@@ -55,8 +54,10 @@ class ActorMirror:
         return self._actors.copy()
 
     def _in_radius(self, position):
+        if self._coverage is None:
+            return True
         x, y, _ = sumo_to_carla_xy_yaw(*position, 0)
-        return hypot(x - self._center[0], y - self._center[1]) <= self._render_radius
+        return any(hypot(x - cx, y - cy) <= radius for cx, cy, radius in self._coverage)
 
     def _apply(self, commands):
         if not commands:

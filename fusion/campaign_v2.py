@@ -1,7 +1,8 @@
-"""Run one or more scenarios on the v2 clock with one shared capture rig."""
+"""Run campaign rows on the v2 clock, sharing a capture while the rig stays the same."""
 
 from contextlib import ExitStack
 from datetime import datetime
+from itertools import takewhile
 from math import ceil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -33,7 +34,7 @@ def _scene_setup(world, cfg, say):
         vehicles = sum(disable_environment_objects(world, label) for label in ("Car", "Motorcycle"))
         props, _ = disable_matching_environment_objects(world, ENV_OBJECT_KEYWORDS)
         say(f"Scene cleanup hid {vehicles} parked vehicle objects and {props} street props.")
-    if cfg.clear_trees:
+    if cfg.clear_trees and any(run.rig is None for run in cfg.runs):
         from dataset.world.ClearStretchTrees import _env_flag, stretch_box_from_env, vegetation_over_stretch
 
         ids = {obj.id for obj in vegetation_over_stretch(world, stretch_box_from_env())}
@@ -96,11 +97,10 @@ def _segment(spec, cfg, row, status, record_steps):
     if row.start_frame is None or row.end_frame is None:
         return None
     segment = {
-        "segment_id": row.index, "scenario": spec.scenario, "scenario_name": spec.scenario_name,
-        "duration_s": spec.duration, "density": spec.density, "direction": spec.direction,
-        "ambient_vehicles": spec.ambient_vehicles, "pedestrians": spec.pedestrians,
-        "bicycles": spec.bicycles, "seed": spec.seed, "signals": spec.signals, "note": spec.note,
-        "diverse_traffic": cfg.diverse_traffic,
+        "segment_id": row.index, "scenario": spec.scenario_id, "scenario_name": spec.scenario_name,
+        "duration_s": spec.duration, "seed": spec.seed, "note": spec.note,
+        "site": spec.site,
+        "diverse_traffic": cfg.run_diverse_traffic(spec),
         "warmup_s": cfg.warmup_s, "rate_hz": cfg.rate_hz,
         "runner_first_frame": status.get("first_frame"),
         "start_frame": row.start_frame, "end_frame": row.end_frame,
@@ -109,6 +109,13 @@ def _segment(spec, cfg, row, status, record_steps):
         "status": "complete" if row.recorded_frames == record_steps else "truncated",
         "frame_sync": sync,
     }
+    if spec.route_file:
+        segment["route_file"] = spec.route_file
+        segment["signals"] = "static"
+    else:
+        segment.update(density=spec.density, direction=spec.direction, signals=spec.signals,
+                       ambient_vehicles=spec.ambient_vehicles, pedestrians=spec.pedestrians,
+                       bicycles=spec.bicycles)
     if row.status in ("stopped", "failed"):
         segment["close_reason"] = row.detail
     return segment
@@ -145,7 +152,8 @@ def run_campaign_v2(cfg, log=None, on_event=None, stop_event=None, *, single=Fal
         return result
 
     runners = {}
-    segments = []
+    captures = {}
+    campaign_segments = []
     output_dir = None
     try:
         from .capture_session import CaptureOptions, open_capture
@@ -153,11 +161,10 @@ def run_campaign_v2(cfg, log=None, on_event=None, stop_event=None, *, single=Fal
         delta = cfg.fixed_delta_s
         warm_steps = round(cfg.warmup_s / delta)
         output_dir = _capture_directory(cfg)
-        options = CaptureOptions(
-            output_dir, cfg.radars_south, cfg.radars_north, cfg.radar_height_m,
-            cfg.radar_points_per_second,
-        )
-        say(f"Starting {len(cfg.runs)} run(s), {cfg.radar_count} radars at {cfg.rate_hz:g} Hz.")
+        capture_count = cfg.capture_count()
+        split = capture_count > 1
+        render_radius = None if cfg.no_cull else cfg.render_radius
+        say(f"Starting {len(cfg.runs)} run(s) across {capture_count} capture(s) at {cfg.rate_hz:g} Hz.")
         with ExitStack() as resources:
             stop_check()
             carla = resources.enter_context(open_carla_session(
@@ -165,15 +172,33 @@ def run_campaign_v2(cfg, log=None, on_event=None, stop_event=None, *, single=Fal
                 rpc_timeout_s=RPC_TIMEOUT_S, stop_check=stop_check, client=carla_client,
             ))
             _scene_setup(carla.world, cfg, say)
+            capture_resources = resources.enter_context(ExitStack())
             capture = None
+            capture_index = 0
+            current_rig = None
             for outcome, spec in zip(result.rows, cfg.runs):
                 stop_check()
+                if capture is None or spec.rig != current_rig:
+                    capture_resources.close()
+                    capture = None
+                    capture_index += 1
+                    current_rig = spec.rig
+                    capture_dir = output_dir / f"capture_{capture_index:03d}" if split else output_dir
+                    options = CaptureOptions(
+                        capture_dir, cfg.radars_south, cfg.radars_north, cfg.radar_height_m,
+                        cfg.radar_points_per_second, rig=spec.rig,
+                    )
+                    capture_diverse = any(cfg.run_diverse_traffic(run) for run in takewhile(
+                        lambda run: run.rig == current_rig, cfg.runs[outcome.index:],
+                    ))
                 record_steps = round(spec.duration / delta)
                 duration = ceil((warm_steps + record_steps) * delta)
-                status = {"scenario": spec.scenario}
+                status = {"scenario": spec.scenario_id}
+                diverse = cfg.run_diverse_traffic(spec)
                 runners[f"runner_{outcome.index}"] = status
                 publish(outcome, "starting")
-                say(f"Run {outcome.index + 1}/{len(result.rows)} S{spec.scenario:02d} {spec.scenario_name}.")
+                say(f"Run {outcome.index + 1}/{len(result.rows)} · {spec.scenario_name} · "
+                    f"{cfg.rig_description(spec.rig)}.")
 
                 def progress(phase, detail):
                     publish(outcome, phase, detail)
@@ -184,27 +209,32 @@ def run_campaign_v2(cfg, log=None, on_event=None, stop_event=None, *, single=Fal
                             directory, scenario=spec.scenario, density=spec.density,
                             duration=duration, direction=spec.direction, ambient_vehicles=spec.ambient_vehicles,
                             pedestrians=spec.pedestrians, bicycles=spec.bicycles, seed=spec.seed,
-                            step_length=delta, diverse_traffic=cfg.diverse_traffic,
+                            step_length=delta, diverse_traffic=diverse, route_file=spec.route_file,
                         )
                         with open_row_sumo(
                             config, delta, ready_timeout_s=cfg.runner_start_timeout_s,
                             rpc_timeout_s=RPC_TIMEOUT_S, gui=cfg.sumo_gui, stop_check=stop_check,
                         ) as sumo, open_traffic_row(
-                            carla, sumo, scenario=spec.scenario, duration=duration, seed=spec.seed,
-                            render_radius=None if cfg.no_cull else cfg.render_radius,
-                            stretch_signals=spec.signals, diverse_traffic=cfg.diverse_traffic,
+                            carla, sumo, scenario=spec.scenario_id, duration=duration, seed=spec.seed,
+                            render_radius=render_radius, coverage=options.coverage(render_radius),
+                            stretch_signals="static" if spec.route_file else spec.signals,
+                            diverse_traffic=diverse,
                         ) as row:
                             status.update(pid=sumo.pid, version=sumo.version)
                             if capture is None:
-                                capture = resources.enter_context(open_capture(
+                                capture = capture_resources.enter_context(open_capture(
                                     carla, options, scenario=spec.scenario if single else None,
                                     seed=spec.seed if single else None, sumo_version=sumo.version,
                                     campaign_name=None if single else cfg.name,
-                                    diverse_traffic=cfg.diverse_traffic,
+                                    diverse_traffic=capture_diverse,
                                 ))
                                 result.capture_dir = str(output_dir)
+                                captures[options.directory] = []
+                                outcome.capture_dir = options.directory.relative_to(output_dir).as_posix()
                                 prepare_capture(carla, capture, stop_event)
-                                emit(type="capture", state="running", run_dir=result.capture_dir)
+                                emit(type="capture", state="running", run_dir=str(options.directory))
+                            else:
+                                outcome.capture_dir = options.directory.relative_to(output_dir).as_posix()
                             _record_row(
                                 row, capture, warm_steps=warm_steps, record_steps=record_steps,
                                 segment=None if single else outcome.index, stop_check=stop_check,
@@ -222,14 +252,16 @@ def run_campaign_v2(cfg, log=None, on_event=None, stop_event=None, *, single=Fal
                     outcome.status, outcome.detail = "failed", str(exc)
                     raise
                 else:
-                    outcome.status = "done"
+                    outcome.status, outcome.detail = "done", ""
                 finally:
                     segment = _segment(spec, cfg, outcome, status, record_steps)
                     status.update(state=outcome.status, recorded_frames=outcome.recorded_frames)
                     publish(outcome, outcome.status, outcome.detail or f"{outcome.recorded_frames} frames")
                     if segment is not None and not single:
+                        segments = captures[options.directory]
                         segments.append(segment)
-                        _write_json_atomic(output_dir / "segments.json", {"format": 1, "segments": segments})
+                        campaign_segments.append({**segment, "capture_dir": outcome.capture_dir})
+                        _write_json_atomic(options.directory / "segments.json", {"format": 1, "segments": segments})
                 stop_check()
     except KeyboardInterrupt:
         result.stopped = True
@@ -243,13 +275,18 @@ def run_campaign_v2(cfg, log=None, on_event=None, stop_event=None, *, single=Fal
             publish(outcome, "skipped", "campaign stopped" if result.stopped else "campaign failed")
     if result.capture_dir:
         try:
-            if not single:
-                _write_json_atomic(output_dir / "segments.json", {"format": 1, "segments": segments})
-            if not result.error and any(row.recorded_frames for row in result.rows):
-                run_offline_steps(
-                    output_dir, label=cfg.label, postprocess=cfg.postprocess,
-                    on_state=lambda state: emit(type="capture", state=state, run_dir=result.capture_dir),
-                )
+            if split:
+                _write_json_atomic(output_dir / "segments.json", {"format": 1, "segments": campaign_segments})
+            for directory, segments in captures.items():
+                if not single and not segments:
+                    _write_json_atomic(directory / "segments.json", {"format": 1, "segments": segments})
+                if not result.error and (segments or single and result.rows[0].recorded_frames):
+                    run_offline_steps(
+                        directory, label=cfg.label, postprocess=cfg.postprocess,
+                        on_state=lambda state, directory=directory: emit(
+                            type="capture", state=state, run_dir=str(directory),
+                        ),
+                    )
             result.ok = not result.stopped and not result.error and all(row.status == "done" for row in result.rows)
             if not single:
                 write_campaign_record(cfg, result, runners)

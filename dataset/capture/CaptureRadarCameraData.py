@@ -1721,6 +1721,7 @@ def evaluate_radar_detection_label(
     *,
     range_m,
     hfov_deg,
+    vfov_deg=None,
     labelable_min_speed_mps=RADAR_LABELABLE_MIN_SPEED_MPS,
     hit_match_max_margin_m: float | None = None,
     single_candidate_max_margin_m: float | None = None,
@@ -1745,10 +1746,9 @@ def evaluate_radar_detection_label(
     # CARLA rays reach past the nominal range on oblique paths (see
     # radar_effective_max_depth_m); gate on the true reach or far-lane hits at
     # 35-55 m never get a candidate (655 of them in capture 20260917_125123).
-    effective_range_m = max(
-        float(range_m),
-        radar_effective_max_depth_m(range_m, hfov_deg, max(radar_vertical_fov_deg_from_env(), 60.0)),
-    )
+    if vfov_deg is None:
+        vfov_deg = max(radar_vertical_fov_deg_from_env(), 60.0)
+    effective_range_m = max(float(range_m), radar_effective_max_depth_m(range_m, hfov_deg, vfov_deg))
     hit_loc = radar_detection_world_location(sensor_transform, detection)
     match_candidates = actor_snapshots_for_radar_detection(
         sensor_transform,

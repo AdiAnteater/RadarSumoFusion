@@ -36,7 +36,8 @@ def _bool_flag(parser, name, default, help_on, help_off):
 
 
 def _migrate_campaign(source, destination, overrides):
-    data = json.loads(Path(source).read_text(encoding="utf-8"))
+    source = Path(source).resolve()
+    data = json.loads(source.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError("a campaign must contain a JSON object")
     rows = data.get("runs", [])
@@ -44,10 +45,14 @@ def _migrate_campaign(source, destination, overrides):
         raise ValueError("campaign runs must be a list of JSON objects")
     data.update(overrides)
     data["engine"] = "v2"
-    cfg = CampaignConfig.from_dict(data)
+    cfg = CampaignConfig.from_dict(data, base_dir=source.parent)
     errors = cfg.validate()
     if errors:
         raise ValueError(", ".join(errors))
+    if source.parent != Path(destination).resolve().parent:
+        for row, run in zip(rows, cfg.runs):
+            if run.route_file:
+                row["route_file"] = run.route_file
     contents = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     with Path(destination).open("x", encoding="utf-8") as output:
         output.write(contents)
@@ -113,8 +118,11 @@ def main() -> int:
     p.add_argument("--campaign", default="",
                    help="run a saved campaign JSON; --engine, --carla-host, --carla-port, "
                         "--radar-pps and --capture-base-dir can override its settings")
-    p.add_argument("--migrate-to-v2", metavar="OUTPUT",
-                   help="validate and save --campaign as a new v2 plan without running it")
+    campaign_action = p.add_mutually_exclusive_group()
+    campaign_action.add_argument("--migrate-to-v2", metavar="OUTPUT",
+                                 help="validate and save --campaign as a new v2 plan without running it")
+    campaign_action.add_argument("--validate-campaign", action="store_true",
+                                 help="check a saved campaign and print its runs without starting simulators")
     args = p.parse_args()
 
     campaign_overrides = {
@@ -144,12 +152,28 @@ def main() -> int:
             p.error(f"cannot load campaign: {exc}")
         for name, value in campaign_overrides.items():
             setattr(ccfg, name, value)
+        if args.validate_campaign:
+            errors = ccfg.validate()
+            if errors:
+                p.error("invalid campaign\n  " + "\n  ".join(errors))
+            print(f"{ccfg.name or 'Campaign'} · {ccfg.engine} · {ccfg.rate_hz:g} Hz · "
+                  f"{len(ccfg.runs)} run(s) · {ccfg.capture_count()} capture(s)")
+            for i, spec in enumerate(ccfg.runs, 1):
+                movement = Path(spec.route_file).name if spec.route_file else spec.scenario_name
+                if ccfg.run_diverse_traffic(spec):
+                    movement += " + diverse traffic"
+                site = f"{spec.site} | " if spec.site else ""
+                print(f"  {i}. {site}{ccfg.rig_description(spec.rig)} | {movement} | "
+                      f"{spec.duration:g} s recording + {ccfg.warmup_s:g} s warm-up")
+            return 0
         if ccfg.engine == "v2":
             with cooperative_stop() as stop_event:
                 result = run_campaign(ccfg, stop_event=stop_event)
             return _exit_code(result)
         return 0 if run_campaign(ccfg).ok else 1
 
+    if args.validate_campaign:
+        p.error("--validate-campaign requires --campaign")
     south, north = split_radar_count(8 if args.radars is None else args.radars)
     if args.radars_south is not None:
         south = args.radars_south

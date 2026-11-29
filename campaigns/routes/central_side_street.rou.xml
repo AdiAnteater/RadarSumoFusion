@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<routes>
+    <vType id="side_street_car" vClass="passenger" maxSpeed="7" sigma="0"/>
+    <vehicle id="westbound_car" type="side_street_car" depart="0" departPos="9" departSpeed="6">
+        <route edges="-12 -14"/>
+    </vehicle>
+    <person id="sidewalk_walker" depart="0.2" departPos="12">
+        <walk edges="-12" arrivalPos="49" speed="1.35"/>
+    </person>
+</routes>

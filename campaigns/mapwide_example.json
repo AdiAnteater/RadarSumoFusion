@@ -1,0 +1,34 @@
+{
+  "name": "Map-wide demo",
+  "engine": "v2",
+  "rate_hz": 20,
+  "warmup_s": 1,
+  "scene_cleanup": false,
+  "clear_trees": false,
+  "label": true,
+  "postprocess": false,
+  "runs": [
+    {
+      "site": "Central side street",
+      "duration": 5,
+      "route_file": "routes/central_side_street.rou.xml",
+      "rig": {
+        "radars": [
+          {"x": -9, "y": 54, "z": 3.5, "yaw": 90, "pitch": -3, "range_m": 48, "horizontal_fov_deg": 85, "points_per_second": 1200},
+          {"x": -23, "y": 81, "z": 4, "yaw": -55, "pitch": -5, "range_m": 32, "horizontal_fov_deg": 105, "points_per_second": 1800}
+        ],
+        "camera": {"x": -33, "y": 54, "z": 12, "yaw": 30, "pitch": -25}
+      }
+    },
+    {
+      "site": "Southeast bend",
+      "duration": 5,
+      "route_file": "routes/southeast_bend.rou.xml",
+      "rig": {
+        "radars": [
+          {"x": 82, "y": 113, "z": 4.5, "yaw": 20, "pitch": -4, "range_m": 62, "horizontal_fov_deg": 95, "vertical_fov_deg": 26, "points_per_second": 1600}
+        ]
+      }
+    }
+  ]
+}

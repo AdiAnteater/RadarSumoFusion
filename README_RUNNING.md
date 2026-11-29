@@ -171,7 +171,23 @@ python run_fusion.py --campaign campaigns/example_campaign.json --migrate-to-v2 
 
 The converter preserves the source plan and its settings, sets the copy's engine to v2, and validates it before writing. Pass `--rate-hz 20` or `--rate-hz 40` if you intend to change the saved rate. `traffic_manager_port`, `sensor_settle_s`, and `cleanup_verify_s` are legacy settings. Review any custom values for those fields before switching the campaign. Load the new file in the GUI or run it with `--campaign my_campaign_v2.json` to verify the requested clock on your CARLA server.
 
-V2 uses one capture directory and sensor rig across the campaign, and a fresh SUMO session for each row. Warm-up advances both simulators before recording starts. `segments.json` lists the inclusive CARLA frame range actually saved for each row. `campaign.json` reports completed, interrupted and skipped rows. The offline labeler uses `segments.json` to fill `segment_id` and `scenario_id` in `radar_data_labeled.csv`.
+V2 starts a fresh SUMO session for each row. Consecutive rows with the same sensor rig share a capture directory. Warm-up advances both simulators before recording starts. `segments.json` lists the inclusive CARLA frame range actually saved for each row. `campaign.json` reports completed, interrupted and skipped rows. The offline labeler uses `segments.json` to fill `segment_id` and `scenario_id` in `radar_data_labeled.csv`.
+
+### Record different sites on Town10HD_Opt
+
+Open a two-site example in the GUI or run the same plan headless.
+
+```bash
+python fusion_gui.py campaigns/mapwide_example.json
+python run_fusion.py --campaign campaigns/mapwide_example.json --validate-campaign
+python run_fusion.py --campaign campaigns/mapwide_example.json
+```
+
+Use **Add run → Configure rig** to place radars on the map or enter their exact CARLA world poses. The JSON `rig.radars` list takes `x`, `y`, `z` in world meters and `yaw`, `pitch`, `roll` in degrees. Each radar can also set `range_m`, `horizontal_fov_deg`, `vertical_fov_deg`, and `points_per_second`. A custom rig can include one RGB camera in `rig.camera` using the same pose fields. Omit `rig` to use the campaign's boulevard setup.
+
+Under **Actor movement**, choose a scenario preset or load a SUMO `.rou.xml` file. A custom route file defines traffic on the bundled Town10HD_Opt network using SUMO edge IDs, types, departures, speeds, stops, and pedestrian walks. Define any named actor types in the file. The route file replaces the preset traffic and runs the network's normal signal programs. Relative `route_file` paths in JSON are resolved from the campaign file. Preset rows can independently override the campaign's diverse-traffic switch.
+
+If the rig changes between rows, the campaign directory contains `capture_001`, `capture_002`, and so on. Each has its own sensor data, calibration, and segment manifest. The top-level `campaign.json` and `segments.json` map rows to their capture folders. For headless CARLA with an RGB camera, use off-screen rendering.
 
 ## 7. After a capture
 

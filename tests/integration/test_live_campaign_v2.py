@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 import signal
 import subprocess
@@ -115,6 +116,41 @@ class LiveCampaignV2Tests(unittest.TestCase):
                                      (segment, segments[segment]["scenario"]))
             self.assert_released((index + 1) * 2)
         self.assertNotEqual(*directories)
+
+    def test_custom_routes_and_rigs_keep_calibration_with_the_right_frames(self):
+        example = Path(__file__).resolve().parents[2] / "campaigns" / "mapwide_example.json"
+        cfg = CampaignConfig.load(example)
+        cfg.carla_host = self.host
+        cfg.carla_port = self.port
+        cfg.capture_base_dir = str(self.root)
+        cfg.label = False
+        cfg.runs.insert(1, replace(cfg.runs[0], seed=9))
+        self.assertEqual(cfg.capture_count(), 2)
+        saved_plan = self.root / "plan.json"
+        cfg.save(saved_plan)
+        self.assertEqual(CampaignConfig.load(saved_plan), cfg)
+
+        result = run_campaign(cfg, carla_client=self.client)
+        self.assertTrue(result.ok, result.error)
+        root = Path(result.capture_dir)
+        first, second = root / "capture_001", root / "capture_002"
+        self.assertEqual([row.capture_dir for row in result.rows], [first.name, first.name, second.name])
+        for directory, indices, sensors, actor_kinds in (
+            (first, {0, 1}, {"R1", "R2", "C10"}, {"car", "pedestrian"}),
+            (second, {2}, {"R1"}, {"car", "bicycle"}),
+        ):
+            meta = self.read_json(directory / "run_meta.json")
+            self.assertEqual(meta["frame_sync"]["received"], dict.fromkeys(sensors, len(indices) * 100))
+            self.assertEqual(set(meta["radar_attributes"]), sensors - {"C10"})
+            segments = self.read_json(directory / "segments.json")["segments"]
+            self.assertEqual({segment["segment_id"] for segment in segments}, indices)
+            self.assertTrue(all(segment["scenario"] == 0 for segment in segments))
+            actors = self.read_jsonl(directory / "actor_frames.jsonl")
+            self.assertEqual({actor["class_label"] for row in actors for actor in row["actors"]}, actor_kinds)
+        self.assertEqual(self.read_json(first / "run_meta.json")["radar_attributes"]["R1"]["range_m"], 48)
+        self.assertEqual(self.read_json(second / "run_meta.json")["radar_attributes"]["R1"]["range_m"], 62)
+        self.assertEqual(self.read_json(second / "camera_extrinsics.json"), [])
+        self.assert_released(3)
 
     def test_gui_stop_retains_current_row_prefix(self):
         try:
