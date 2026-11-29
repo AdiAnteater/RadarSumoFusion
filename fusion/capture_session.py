@@ -25,6 +25,7 @@ from capture.radar_layout import (
 )
 
 from .capture_writer import CaptureWriter
+from .campaign_rig import RigSpec
 from .config import radar_pps_errors, radar_rig_errors
 from .frame_buffer import FrameBuffer
 
@@ -45,9 +46,11 @@ class CaptureOptions:
     radars_north: int
     height_m: float = 3.0
     radar_pps: int = 0
+    rig: RigSpec | None = None
 
     def __post_init__(self):
-        errors = radar_rig_errors(self.radars_south, self.radars_north, self.height_m)
+        errors = (self.rig.errors() if self.rig is not None
+                  else radar_rig_errors(self.radars_south, self.radars_north, self.height_m))
         errors.extend(radar_pps_errors(self.radar_pps))
         if errors:
             raise ValueError(", ".join(errors))
@@ -57,14 +60,20 @@ class CaptureOptions:
 def open_sensor_rig(session, options: CaptureOptions):
     world = session.world
     if world.get_settings().no_rendering_mode:
-        raise RuntimeError("v2 capture requires CARLA rendering for the RGB camera")
+        raise RuntimeError("v2 capture requires CARLA rendering. Use RenderOffScreen for headless capture.")
     blueprints = world.get_blueprint_library()
-    radar_positions = stretch_radar_positions(
-        options.radars_south, options.radars_north, height=options.height_m,
-    )
-    apply_radar_pitch(radar_positions)
+    radar_settings = {}
+    if options.rig is None:
+        radar_positions = stretch_radar_positions(
+            options.radars_south, options.radars_north, height=options.height_m,
+        )
+        apply_radar_pitch(radar_positions)
+        camera_positions = dataset_camera_positions()
+    else:
+        radar_settings = {f"R{i}": radar for i, radar in enumerate(options.rig.radars, 1)}
+        radar_positions = {label: radar.transform() for label, radar in radar_settings.items()}
+        camera_positions = {"C10": options.rig.camera.transform()} if options.rig.camera is not None else {}
     role_prefix = f"{ROLE_PREFIX}{uuid4().hex}:"
-    camera_positions = dataset_camera_positions()
     definitions = []
     for label, transform in {**radar_positions, **camera_positions}.items():
         if label in camera_positions:
@@ -76,6 +85,9 @@ def open_sensor_rig(session, options: CaptureOptions):
             legacy.configure_dataset_radar_blueprint(
                 blueprint, points_per_second=options.radar_pps or None, sensor_tick_s=0,
             )
+            if label in radar_settings:
+                for name, value in radar_settings[label].attributes().items():
+                    blueprint.set_attribute(name, value)
         blueprint.set_attribute("role_name", role_prefix + label)
         definitions.append((label, carla.command.SpawnActor(blueprint, transform)))
 
@@ -146,9 +158,10 @@ class CaptureSession:
         self._max_lag: Counter = Counter()
         self._snapshot_actors = legacy.make_fast_tick_snapshot_fn(self._world, prune_absent=True)
         self._radar_ids = {label: actor.id for label, actor in sensors.items() if label != "C10"}
-        camera = sensors["C10"]
+        camera = sensors.get("C10")
         self._writer = CaptureWriter(
-            directory, self._radar_ids, camera.id, float(camera.attributes["fov"]),
+            directory, self._radar_ids, camera.id if camera is not None else None,
+            float(camera.attributes["fov"]) if camera is not None else None,
         )
 
     def listen(self):
@@ -255,19 +268,19 @@ class CaptureSession:
     def write_meta(self, phase, *, status, stats=None):
         legacy.write_run_meta(
             str(self._directory), self._world, radar_count=len(self._radar_ids),
-            camera_count=1, phase=phase,
+            camera_count=int("C10" in self._sensors), phase=phase,
             extra={**self._metadata, "capture_status": status, "frame_sync": stats or {}},
         )
 
 
 @contextmanager
-def open_capture(session, options: CaptureOptions, *, scenario, seed, sumo_version, campaign_name=None):
+def open_capture(session, options: CaptureOptions, *, scenario, seed, sumo_version,
+                 campaign_name=None, diverse_traffic=False):
     directory = options.directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     with open_sensor_rig(session, options) as sensors:
         radar = sensors["R1"]
         pps = int(radar.attributes["points_per_second"])
-        anchor_x, anchor_y = rig_anchor_from_env(options.radars_south + options.radars_north)
         metadata = {
             "engine": "cosimulation-v2",
             "scenario": scenario,
@@ -275,27 +288,41 @@ def open_capture(session, options: CaptureOptions, *, scenario, seed, sumo_versi
             "carla_version": session.version,
             "sumo_version": sumo_version,
             "fixed_delta_seconds": session.fixed_delta_s,
-            "rig_pose": {
-                "anchor_x": anchor_x,
-                "anchor_y": anchor_y,
-                "height_m": options.height_m,
-                "radars_south": options.radars_south,
-                "radars_north": options.radars_north,
-                "yaw_deg": rig_heading_deg_from_env(),
-                "pitch_deg": radar_pitch_deg_from_env(),
-            },
             "radar_points_per_second": pps,
             "dataset_env": {
-                "DATASET_RADARS_SOUTH": str(options.radars_south),
-                "DATASET_RADARS_NORTH": str(options.radars_north),
-                "DATASET_RIG_HEIGHT_M": str(options.height_m),
                 "DATASET_RADAR_POINTS_PER_SECOND": str(pps),
                 "DATASET_RADAR_SENSOR_TICK_S": radar.attributes["sensor_tick"],
                 "DATASET_SYNC_FIXED_DELTA_S": str(session.fixed_delta_s),
             },
         }
+        if options.rig is None:
+            anchor_x, anchor_y = rig_anchor_from_env(options.radars_south + options.radars_north)
+            metadata["rig_pose"] = {
+                "anchor_x": anchor_x, "anchor_y": anchor_y, "height_m": options.height_m,
+                "radars_south": options.radars_south, "radars_north": options.radars_north,
+                "yaw_deg": rig_heading_deg_from_env(), "pitch_deg": radar_pitch_deg_from_env(),
+            }
+            metadata["dataset_env"].update(
+                DATASET_RADARS_SOUTH=str(options.radars_south), DATASET_RADARS_NORTH=str(options.radars_north),
+                DATASET_RIG_HEIGHT_M=str(options.height_m),
+            )
+        else:
+            radar_attributes = {
+                label: {
+                    "range_m": float(sensor.attributes["range"]),
+                    "horizontal_fov_deg": float(sensor.attributes["horizontal_fov"]),
+                    "vertical_fov_deg": float(sensor.attributes["vertical_fov"]),
+                    "points_per_second": int(sensor.attributes["points_per_second"]),
+                } for label, sensor in sensors.items() if label != "C10"
+            }
+            metadata["radar_attributes"] = radar_attributes
+            if len({attrs["points_per_second"] for attrs in radar_attributes.values()}) != 1:
+                del metadata["radar_points_per_second"]
+                del metadata["dataset_env"]["DATASET_RADAR_POINTS_PER_SECOND"]
         if campaign_name is not None:
             metadata["campaign_name"] = campaign_name
+        if diverse_traffic:
+            metadata["diverse_traffic"] = True
         capture = CaptureSession(session, directory, sensors, metadata)
         try:
             capture.write_meta("start", status="recording")

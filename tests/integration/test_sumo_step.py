@@ -1,8 +1,14 @@
 from itertools import count
+from math import dist
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from fusion.simulation_engine import SimulationEngine
+from fusion.traffic_session import build_scenario_config, open_row_sumo
+from traffic.diversity import RandomLaneSwitches, UNMARKED_ARMS
+from traffic.stretch_signals import apply_corridor_priority
 from traffic import validate_scenarios as validator
 
 traci = validator.traci
@@ -75,3 +81,48 @@ class SumoStepIntegrationTests(unittest.TestCase):
     def test_short_multilane_overtake_run_starts_before_delayed_flows(self):
         times, _ = self.run_session(initial_carla_frame=900, scenario=10, duration=7)
         self.assertEqual(len(times), 140)
+
+    def test_diverse_traffic_crosses_and_switches_lanes_across_the_map(self):
+        duration, delta, seed = 420, 0.05, 42
+        with TemporaryDirectory() as directory:
+            config = build_scenario_config(
+                directory, scenario=1, density=55, duration=duration, direction="BOTH",
+                ambient_vehicles=20, pedestrians=100, bicycles=10, seed=seed,
+                step_length=delta, diverse_traffic=True,
+            )
+            with open_row_sumo(config, delta, ready_timeout_s=15, rpc_timeout_s=10) as sumo:
+                connection = sumo.connection
+                net = connection.simulation.getOption("net-file")
+                apply_corridor_priority(net, connection=connection, verbose=False)
+                switches = RandomLaneSwitches(connection, seed, delta, scenario=1)
+                requests, crossing_entries, crossed, completed = {}, {}, set(), set()
+                vehicle = connection.vehicle
+                change_lane = vehicle.changeLaneRelative
+
+                def record_request(vid, direction, seconds):
+                    requests[vid] = (vehicle.getRoadID(vid), vehicle.getLaneIndex(vid) + direction)
+                    change_lane(vid, direction, seconds)
+
+                with patch.object(vehicle, "changeLaneRelative", side_effect=record_request):
+                    for index in range(round(duration / delta)):
+                        sumo.advance()
+                        switches.step()
+                        self.assertEqual(connection.simulation.getCollidingVehiclesNumber(), 0)
+                        self.assertEqual(connection.simulation.getStartingTeleportNumber(), 0)
+                        if index % 10 == 0:
+                            for pid in connection.person.getIDList():
+                                if not pid.startswith("ped_stretch_jaywalk_"):
+                                    continue
+                                junction = pid.removeprefix("ped_stretch_jaywalk_").partition("_")[0]
+                                road = connection.person.getRoadID(pid)
+                                if road.startswith(f":{junction}_c"):
+                                    position = connection.person.getPosition(pid)
+                                    entry = crossing_entries.setdefault((pid, road), position)
+                                    if dist(entry, position) >= 8:
+                                        crossed.add(junction)
+                            for vid in set(vehicle.getIDList()) & (requests.keys() - completed):
+                                if (vehicle.getRoadID(vid), vehicle.getLaneIndex(vid)) == requests[vid]:
+                                    completed.add(vid)
+                self.assertEqual(crossed, {junction for junction, *_ in UNMARKED_ARMS})
+                roads = {requests[vid][0] for vid in completed}
+                self.assertGreaterEqual(len(roads - {"20", "-20"}), 4)

@@ -90,6 +90,14 @@ class SidewalkLockTests(unittest.TestCase):
         # Still within snap of the pavement, so the lock is kept.
         self.assertEqual(state["locked"], (0.0, 0.0))
 
+    def test_unmarked_connector_leaves_the_sidewalk_before_entering_the_crossing(self):
+        state = {"locked": (0.0, 0.0), "rendered": (0.0, 0.0), "prev_raw": (0.0, 0.0)}
+        args = ((0.0, 0.08), 90.0, ":841_w0_0", (0.0, 0.0), (7, 0), state)
+        regular = ped.next_pose(*args, snap_max=3.0)
+        unmarked = ped.next_pose(*args, snap_max=3.0, follow_crossing_connector=True)
+        self.assertEqual(regular[:2], (0.0, 0.0))
+        self.assertEqual(unmarked[:2], (0.0, 0.08))
+
     def test_lock_releases_only_after_a_real_crossing_and_distance(self):
         far = {
             "locked": (0.0, 0.0),

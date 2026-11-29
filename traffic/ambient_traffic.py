@@ -179,6 +179,8 @@ STRETCH_PED_CROSSING_CORRIDORS = [
     ("x_west", "1 2 -21 -20 -19 -18 18 19 20 21 3 0 10", 35.0, 75.0),
 ]
 
+UNMARKED_CROSSING_SHARE = 0.25
+
 # Monitored-stretch midpoint in CARLA world coordinates -- centre of the CARLA
 # render radius (SUMO 108.5,121.5 -> CARLA via x-off 109.34 and the y flip).
 STRETCH_CENTER_CARLA = (-0.85, 14.49)
@@ -327,7 +329,7 @@ def _flow(fid, vtype, frm, to, vph, duration):
 
 
 def generate_ambient(net_file: str, seed: int, veh_level: int,
-                     ped_level: int, bike_level: int, duration: int) -> str:
+                     ped_level: int, bike_level: int, duration: int, *, unmarked_walks=()) -> str:
     """Build the ambient XML fragment (vTypes + flows + personFlows) to inject
     into <routes>. Levels are 0-100 sliders; 0 disables that class.
 
@@ -380,6 +382,8 @@ def generate_ambient(net_file: str, seed: int, veh_level: int,
         # they are guaranteed to walk past the sensors rather than left to the
         # router's discretion.
         stretch_total = total_ph * PED_STRETCH_SHARE
+        jaywalk_total = stretch_total * UNMARKED_CROSSING_SHARE if unmarked_walks else 0.0
+        stretch_total -= jaywalk_total
         cross_share = ped_crossing_share()
         groups = [(STRETCH_PED_CORRIDORS, stretch_total * (1.0 - cross_share))]
         if cross_share > 0.0:
@@ -393,6 +397,24 @@ def generate_ambient(net_file: str, seed: int, veh_level: int,
                     f'    <personFlow id="ped_stretch_{suffix}" begin="0" '
                     f'end="{duration}" perHour="{per_ph:.1f}" departPos="{dpos:.1f}">\n'
                     f'        <walk edges="{edges}" arrivalPos="{apos:.1f}"/>\n'
+                    f'    </personFlow>'
+                )
+
+        if jaywalk_total > 0.0:
+            # Spread the first departures across sites before repeating a site.
+            # Staggering the flows preserves their aggregate demand even on short runs.
+            sites = list(unmarked_walks)
+            rng.shuffle(sites)
+            directions = [pair if rng.randrange(2) else pair[::-1] for pair in sites]
+            routes = [walk for round_of_routes in zip(*directions) for walk in round_of_routes]
+            for index, (suffix, edges, dpos, apos) in enumerate(routes):
+                begin = index * 3600 / jaywalk_total
+                if begin >= duration:
+                    break
+                lines.append(
+                    f'    <personFlow id="ped_stretch_{suffix}" begin="{begin:.2f}" '
+                    f'end="{duration}" perHour="{jaywalk_total / len(routes):.6f}" departPos="{dpos:.2f}">\n'
+                    f'        <walk edges="{edges}" arrivalPos="{apos:.2f}"/>\n'
                     f'    </personFlow>'
                 )
 

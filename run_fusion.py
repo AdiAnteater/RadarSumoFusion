@@ -70,6 +70,8 @@ def main() -> int:
     p.add_argument("--pedestrians", type=int, default=20)
     p.add_argument("--bicycles", type=int, default=10)
     p.add_argument("--ambient-seed", type=int, default=42)
+    p.add_argument("--diverse-traffic", action=argparse.BooleanOptionalAction,
+                   help="v2: add unmarked pedestrian crossings and seeded lane changes")
     p.add_argument("--render-radius", type=float, default=150.0)
     p.add_argument("--no-cull", action="store_true", help="mirror the whole city")
     p.add_argument("--sumo-gui", action="store_true", help="show sumo-gui")
@@ -119,6 +121,7 @@ def main() -> int:
         name: value for name, value in (
             ("engine", args.engine), ("carla_host", args.carla_host), ("carla_port", args.carla_port),
             ("radar_points_per_second", args.radar_pps), ("capture_base_dir", args.capture_base_dir),
+            ("diverse_traffic", args.diverse_traffic),
         ) if value is not None
     }
     if args.migrate_to_v2 is not None:
@@ -159,12 +162,15 @@ def main() -> int:
     engine = args.engine or ("legacy" if legacy_options else DEFAULT_ENGINE)
     if engine == "v2" and args.tm_port is not None:
         p.error("--tm-port applies to legacy single runs. Use --engine legacy.")
+    if engine == "legacy" and args.diverse_traffic:
+        p.error("--diverse-traffic requires --engine v2")
 
     cfg = FusionConfig(
         scenario=args.scenario, density=args.density, duration=args.duration,
         direction=args.direction, ambient_vehicles=args.ambient_vehicles,
         pedestrians=args.pedestrians, bicycles=args.bicycles,
         ambient_seed=args.ambient_seed, render_radius=args.render_radius,
+        diverse_traffic=bool(args.diverse_traffic),
         no_cull=args.no_cull, sumo_gui=args.sumo_gui,
         radars_south=south, radars_north=north, radar_height_m=args.radar_height,
         radar_points_per_second=args.radar_pps or 0,

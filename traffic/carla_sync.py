@@ -590,6 +590,10 @@ class CarlaSyncManager:
                 vtype = "car"
             if self._connection is not traci:
                 vtype = vtype.split("@", 1)[0]
+                if vtype not in BLUEPRINT_MAP:
+                    vtype = self._connection.vehicle.getVehicleClass(vid)
+                    if vtype in ("coach", "trailer", "delivery"):
+                        vtype = {"coach": "bus", "trailer": "truck", "delivery": "truck"}[vtype]
             self._vtype_map[vid] = vtype
         is_bike = vtype in BIKE_VTYPES
         bp = None
@@ -992,7 +996,13 @@ class CarlaSyncManager:
         raw = (cx, cy)
         nearest = None
         nearest_lane = None
-        if pedestrian_path.is_walking_area(lane):
+        # A sidewalk snap here would keep the walker in through foot traffic.
+        jaywalk_prefix = "ped_stretch_jaywalk_"
+        follow_connector = False
+        if pid.startswith(jaywalk_prefix):
+            junction = pid[len(jaywalk_prefix):].partition("_")[0]
+            follow_connector = lane.startswith(f":{junction}_w")
+        if not follow_connector and pedestrian_path.is_walking_area(lane):
             # Never the raw position: the zebra if SUMO is already on it,
             # otherwise the nearest CARLA pavement, lane lock ignored so the
             # walker can follow the kerb onto the next sidewalk round a corner.
@@ -1003,7 +1013,7 @@ class CarlaSyncManager:
                 if found is not None:
                     nearest = (found[0], found[1])
                     nearest_lane = (found[2], found[3])
-        elif not pedestrian_path.crossing_will_be_real(state, lane):
+        elif not follow_connector and not pedestrian_path.crossing_will_be_real(state, lane):
             qx, qy = pedestrian_path.sidewalk_query_point(
                 raw,
                 None if state is None else state.get("locked"),
@@ -1014,7 +1024,9 @@ class CarlaSyncManager:
                 nearest = (found[0], found[1])
                 nearest_lane = (found[2], found[3])
         sx, sy, yaw, state = pedestrian_path.next_pose(
-            raw, sumo_yaw, lane, nearest, nearest_lane, state, PED_SNAP_MAX_M)
+            raw, sumo_yaw, lane, nearest, nearest_lane, state, PED_SNAP_MAX_M,
+            follow_crossing_connector=follow_connector,
+        )
         # Off zebras, steer round poles; the pushed point is where the body is.
         if not self._on_zebra(sx, sy):
             sx, sy = self._avoid_obstacles(sx, sy)

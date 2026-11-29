@@ -333,12 +333,15 @@ class CampaignGUI:
         self.cleanup = tk.BooleanVar(value=True)
         self.trees = tk.BooleanVar(value=True)
         self.sumo_gui = tk.BooleanVar(value=False)
+        self.diverse_traffic = tk.BooleanVar(value=False)
         for text, var in (("Label radar after capture", self.label),
                           ("Post-process after capture", self.post),
                           ("Scene cleanup first (parked cars / trash)", self.cleanup),
                           ("Hide stretch trees", self.trees),
                           ("Show sumo-gui", self.sumo_gui)):
             ttk.Checkbutton(checks, text=text, variable=var).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(sens, text="Unmarked crossings and random lane changes (v2)",
+                        variable=self.diverse_traffic).grid(row=4, column=0, columnspan=7, sticky="w")
 
         # --- start / stop ----------------------------------------------------
         run_row = ttk.Frame(frm)
@@ -523,6 +526,7 @@ class CampaignGUI:
             scene_cleanup=bool(self.cleanup.get()),
             clear_trees=bool(self.trees.get()),
             sumo_gui=bool(self.sumo_gui.get()),
+            diverse_traffic=bool(self.diverse_traffic.get()),
         )
 
     def _apply_config(self, cfg: CampaignConfig):
@@ -541,6 +545,7 @@ class CampaignGUI:
         self.cleanup.set(cfg.scene_cleanup)
         self.trees.set(cfg.clear_trees)
         self.sumo_gui.set(cfg.sumo_gui)
+        self.diverse_traffic.set(cfg.diverse_traffic)
         self._refresh_table()
 
     def _save(self):

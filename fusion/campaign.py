@@ -39,7 +39,9 @@ import time
 from dataclasses import asdict, dataclass, field
 from math import isfinite
 from pathlib import Path
+from xml.etree import ElementTree
 
+from .campaign_rig import RigSpec
 from .config import (
     DEFAULT_ENGINE, DEFAULT_RATE_HZ, FusionConfig, radar_pps_errors, radar_rig_errors,
     split_radar_count, v2_period_errors,
@@ -71,19 +73,39 @@ class RunSpec:
     seed: int = 42
     signals: str = "green"       # green | static (runner --stretch-signals)
     note: str = ""
+    rig: RigSpec | None = None
+    route_file: str = ""
+    diverse_traffic: bool | None = None
 
     @property
     def scenario_name(self) -> str:
+        if self.route_file:
+            return "Custom SUMO routes"
         return SCENARIO_NAMES.get(self.scenario, f"Scenario {self.scenario}")
+
+    @property
+    def scenario_id(self) -> int:
+        return 0 if self.route_file else self.scenario
 
     def validate(self) -> list:
         errs = []
+        if self.rig is not None:
+            errs.extend(self.rig.errors())
+        if self.duration < 5:
+            errs.append(f"duration must be >= 5 s (got {self.duration})")
+        if self.diverse_traffic is not None and type(self.diverse_traffic) is not bool:
+            errs.append("diverse_traffic must be true, false or null")
+        if self.route_file:
+            try:
+                if ElementTree.parse(self.route_file).getroot().tag != "routes":
+                    errs.append("SUMO route file must have a <routes> root element")
+            except (OSError, ElementTree.ParseError) as exc:
+                errs.append(f"cannot read SUMO route file {self.route_file}: {exc}")
+            return errs
         if self.scenario not in SCENARIO_NAMES:
             errs.append(f"scenario must be 1-11 (got {self.scenario})")
         if not (1 <= self.density <= 100):
             errs.append(f"density must be 1-100 (got {self.density})")
-        if self.duration < 5:
-            errs.append(f"duration must be >= 5 s (got {self.duration})")
         if self.direction not in ("WB", "EB", "BOTH"):
             errs.append(f"direction must be WB|EB|BOTH (got {self.direction})")
         for name in ("ambient_vehicles", "pedestrians", "bicycles"):
@@ -96,7 +118,13 @@ class RunSpec:
 
     @classmethod
     def from_dict(cls, d: dict) -> "RunSpec":
+        if not isinstance(d, dict):
+            raise ValueError("each campaign run must be a JSON object")
         known = {k: d[k] for k in cls.__dataclass_fields__ if k in d}
+        if known.get("rig") is not None:
+            known["rig"] = RigSpec.from_dict(known["rig"])
+        if "route_file" in known and not isinstance(known["route_file"], str):
+            raise ValueError("route_file must be a path string")
         return cls(**known)
 
 
@@ -105,7 +133,7 @@ class CampaignConfig:
     name: str = ""
     runs: list = field(default_factory=list)       # list[RunSpec]
 
-    # Sensors / clock (campaign-wide: the rig and the tick cannot change mid-capture)
+    # Clock and default rig. A run can replace the rig with world-space sensors.
     radars_south: int = 4
     radars_north: int = 4
     radar_height_m: float = 3.0
@@ -117,6 +145,7 @@ class CampaignConfig:
     scene_cleanup: bool = True
     clear_trees: bool = True
     sumo_gui: bool = False
+    diverse_traffic: bool = False
     render_radius: float = 150.0
     no_cull: bool = False
 
@@ -143,11 +172,16 @@ class CampaignConfig:
         errs = []
         if self.engine not in ("legacy", "v2"):
             errs.append("engine must be legacy or v2")
+        if self.diverse_traffic and self.engine == "legacy":
+            errs.append("diverse traffic requires the v2 engine")
         if not self.runs:
             errs.append("the campaign has no runs")
         for i, r in enumerate(self.runs, 1):
             errs += [f"run {i}: {e}" for e in r.validate()]
-        errs += radar_rig_errors(self.radars_south, self.radars_north, self.radar_height_m)
+            if self.engine == "legacy" and (r.rig is not None or r.route_file or r.diverse_traffic):
+                errs.append(f"run {i}: custom rigs, SUMO routes and diverse traffic require the v2 engine")
+        if not self.runs or any(r.rig is None for r in self.runs):
+            errs += radar_rig_errors(self.radars_south, self.radars_north, self.radar_height_m)
         errs += radar_pps_errors(self.radar_points_per_second)
         if not (1.0 <= self.rate_hz <= 200.0):
             errs.append(f"rate_hz must be 1-200 (got {self.rate_hz})")
@@ -195,7 +229,9 @@ class CampaignConfig:
         return d
 
     @classmethod
-    def from_dict(cls, d: dict) -> "CampaignConfig":
+    def from_dict(cls, d: dict, *, base_dir=None) -> "CampaignConfig":
+        if not isinstance(d, dict) or not isinstance(d.get("runs", []), list):
+            raise ValueError("a campaign must contain a JSON object with a runs list")
         known = {k: d[k] for k in cls.__dataclass_fields__ if k in d and k != "runs"}
         # Campaigns saved before engine selection were legacy runs.
         known.setdefault("engine", "legacy")
@@ -204,6 +240,10 @@ class CampaignConfig:
             known["radars_south"], known["radars_north"] = split_radar_count(d["radar_count"])
         cfg = cls(**known)
         cfg.runs = [RunSpec.from_dict(r) for r in d.get("runs", [])]
+        if base_dir is not None:
+            for run in cfg.runs:
+                if run.route_file:
+                    run.route_file = str((base_dir / Path(run.route_file).expanduser()).resolve())
         return cfg
 
     def save(self, path) -> None:
@@ -211,7 +251,8 @@ class CampaignConfig:
 
     @classmethod
     def load(cls, path) -> "CampaignConfig":
-        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        path = Path(path).resolve()
+        return cls.from_dict(json.loads(path.read_text(encoding="utf-8-sig")), base_dir=path.parent)
 
 
 @dataclass
@@ -222,6 +263,7 @@ class RowOutcome:
     start_frame: int | None = None
     end_frame: int | None = None
     recorded_frames: int = 0
+    capture_dir: str = ""
 
 
 @dataclass

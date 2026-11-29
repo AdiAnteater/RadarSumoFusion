@@ -106,6 +106,22 @@ python -m fusion.traffic_session --carla-port 2000 --scenario 1 --steps 800 --st
 
 The default mirror radius is 150 m. Use `--render-radius` to change it or `--no-cull` to mirror the whole map. `--stretch-signals static` uses the imported SUMO signal programs. Use `--ready-timeout` for simulator startup and `--rpc-timeout` for simulator calls. The command cleans up its actors and SUMO child, restores CARLA settings, and returns control of the signals to CARLA on exit. [Refactor progress](docs/refactor/PROGRESS.md)
 
+Use `--diverse-traffic` for occasional lane changes on eligible multilane
+roads and pedestrian trips to 10 unmarked crossings across Town10HD_Opt.
+Pedestrians spawn outside the radar zone and wait for gaps before crossing.
+The run seed controls the order of crossing sites and the lane-change
+requests. SUMO checks lane-change gaps and route continuity. Longer runs or
+higher pedestrian demand show more of the crossing sites. Use `--no-cull` to
+keep actors visible throughout the map.
+
+```bash
+python -m fusion.traffic_session --scenario 1 --steps 8400 --density 55 --pedestrians 100 --ambient-vehicles 20 --bicycles 10 --diverse-traffic --no-cull
+```
+
+The flag also works with `run_fusion.py --engine v2`. In the campaign GUI, use
+**Unmarked crossings and random lane changes (v2)**. Saved campaign JSON uses
+`"diverse_traffic": true`.
+
 ## 5. Record a dataset (one scenario)
 
 ```bash

@@ -61,15 +61,31 @@ def cooperative_stop():
 
 
 def build_scenario_config(directory, *, scenario, density, duration, direction,
-                          ambient_vehicles, pedestrians, bicycles, seed, step_length):
+                          ambient_vehicles, pedestrians, bicycles, seed, step_length,
+                          diverse_traffic=False, route_file=""):
+    if route_file:
+        from traffic.runner import NET_FILE, write_sumocfg
+
+        return Path(write_sumocfg(
+            NET_FILE, str(Path(route_file).resolve()), [], duration,
+            step_length=step_length, seed=seed, temp_dir=directory,
+        ))
+
     from traffic.validate_scenarios import ambient_traffic, build_files, runner
 
+    net_file = runner.NET_FILE
+    unmarked_walks = ()
+    if diverse_traffic and pedestrians > 0:
+        from traffic.diversity import build_crossing_network
+
+        net_file, unmarked_walks = build_crossing_network(net_file, directory)
     config, [route_file, *_] = build_files(
         scenario, density, duration, direction, ambient_vehicles, pedestrians,
         bicycles, seed, step_length, temp_dir=directory,
+        net_file=net_file, unmarked_walks=unmarked_walks,
     )
     violations = ambient_traffic.check_spawn_exclusion(
-        runner.NET_FILE, Path(route_file).read_text(encoding="utf-8"),
+        net_file, Path(route_file).read_text(encoding="utf-8"),
     )
     if violations:
         raise ValueError("spawn/despawn inside the radar zone: " + ", ".join(violations))
@@ -88,12 +104,13 @@ def open_row_sumo(config_path, step_length_s, **kwargs):
 
 
 class TrafficRow:
-    def __init__(self, carla, sumo, controller, mirror, lights):
+    def __init__(self, carla, sumo, controller, mirror, lights, lane_switches=None):
         self.carla = carla
         self.sumo = sumo
         self.controller = controller
         self.mirror = mirror
         self.lights = lights
+        self.lane_switches = lane_switches
         self.peak_sumo_vehicles = 0
         self.peak_carla_actors = 0
 
@@ -109,6 +126,8 @@ class TrafficRow:
 
     def _synchronize(self):
         self.controller.step()
+        if self.lane_switches is not None:
+            self.lane_switches.step()
         self.peak_sumo_vehicles = max(self.peak_sumo_vehicles, self.mirror.step())
         self.peak_carla_actors = max(self.peak_carla_actors, len(self.mirror.actor_ids))
         self.lights.step()
@@ -129,14 +148,16 @@ class TrafficRow:
 
 
 @contextmanager
-def open_traffic_row(carla, sumo, *, scenario, duration, seed, render_radius, stretch_signals):
-    from traffic.runner import NET_FILE, SCENARIOS, get_controller, spawn_buses_with_stop
+def open_traffic_row(carla, sumo, *, scenario, duration, seed, render_radius, stretch_signals,
+                     diverse_traffic=False, coverage=()):
+    from traffic.diversity import RandomLaneSwitches
+    from traffic.runner import SCENARIOS, get_controller, spawn_buses_with_stop
     from traffic.stretch_signals import apply_corridor_priority
 
     from .actor_mirror import ActorMirror
     from .traffic_light_mirror import TrafficLightMirror
 
-    if scenario not in SCENARIOS:
+    if scenario != 0 and scenario not in SCENARIOS:
         raise ValueError(f"unknown scenario {scenario}")
     if render_radius is not None and (not isfinite(render_radius) or render_radius <= 0):
         raise ValueError("render radius must be finite and positive")
@@ -146,7 +167,8 @@ def open_traffic_row(carla, sumo, *, scenario, duration, seed, render_radius, st
     connection = sumo.connection
     with ExitStack() as resources:
         if stretch_signals == "green":
-            apply_corridor_priority(NET_FILE, connection=connection, verbose=False)
+            net_file = connection.simulation.getOption("net-file")
+            apply_corridor_priority(net_file, connection=connection, verbose=False)
         controller = get_controller(scenario, duration, connection=connection)
         resources.callback(controller.on_stop)
         controller.on_start()
@@ -156,9 +178,10 @@ def open_traffic_row(carla, sumo, *, scenario, duration, seed, render_radius, st
         lights = TrafficLightMirror(carla, connection)
         resources.callback(lights.close)
         lights.start()
-        mirror = ActorMirror(carla, connection, seed=seed, render_radius=render_radius)
+        mirror = ActorMirror(carla, connection, seed=seed, render_radius=render_radius, coverage=coverage)
         resources.callback(mirror.close)
-        yield TrafficRow(carla, sumo, controller, mirror, lights)
+        switches = RandomLaneSwitches(connection, seed, sumo.fixed_delta_s, scenario) if diverse_traffic else None
+        yield TrafficRow(carla, sumo, controller, mirror, lights, switches)
 
 
 def prepare_capture(carla, capture, stop_event=None):
@@ -204,6 +227,7 @@ def run_traffic(
     seed: int = 42,
     render_radius: float | None = 150.0,
     stretch_signals: str = "green",
+    diverse_traffic: bool = False,
     capture_options: CaptureOptions | None = None,
     on_frame: Callable[[SimulationFrame], None] | None = None,
     stop_event: Event | None = None,
@@ -234,6 +258,7 @@ def run_traffic(
         row = resources.enter_context(open_traffic_row(
             carla, sumo, scenario=scenario, duration=ceil(steps * step_length_s),
             seed=seed, render_radius=render_radius, stretch_signals=stretch_signals,
+            diverse_traffic=diverse_traffic,
         ))
         capture = None
         if capture_options is not None:
@@ -241,6 +266,7 @@ def run_traffic(
 
             capture = resources.enter_context(open_capture(
                 carla, capture_options, scenario=scenario, seed=seed, sumo_version=sumo.version,
+                diverse_traffic=diverse_traffic,
             ))
             prepare_capture(carla, capture, stop_event)
             capture.start_window(carla.world.get_snapshot().frame + 1)
@@ -276,6 +302,8 @@ def main() -> int:
     parser.add_argument("--render-radius", type=float, default=150.0)
     parser.add_argument("--no-cull", action="store_true")
     parser.add_argument("--stretch-signals", choices=("green", "static"), default="green")
+    parser.add_argument("--diverse-traffic", action="store_true",
+                        help="add unmarked pedestrian crossings and occasional seeded lane changes")
     parser.add_argument("--capture-dir", type=Path, help="write a v2 capture into a new directory")
     parser.add_argument("--radars", type=int, default=8)
     parser.add_argument("--radars-south", type=int)
@@ -312,12 +340,14 @@ def main() -> int:
                 duration=ceil(args.steps * args.step_length), direction=args.direction,
                 ambient_vehicles=args.ambient_vehicles, pedestrians=args.pedestrians,
                 bicycles=args.bicycles, seed=args.seed, step_length=args.step_length,
+                diverse_traffic=args.diverse_traffic,
             )
             run = run_traffic(
                 Path(config), steps=args.steps, step_length_s=args.step_length,
                 carla_host=args.carla_host, carla_port=args.carla_port,
                 ready_timeout_s=args.ready_timeout, rpc_timeout_s=args.rpc_timeout,
                 scenario=args.scenario, seed=args.seed,
+                diverse_traffic=args.diverse_traffic,
                 render_radius=None if args.no_cull else args.render_radius,
                 stretch_signals=args.stretch_signals,
                 capture_options=capture_options, stop_event=stop_event,

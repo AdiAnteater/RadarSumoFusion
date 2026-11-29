@@ -63,6 +63,7 @@ class FusionConfig:
     pedestrians: int = 20             # 0-100 pedestrians (0=off)
     bicycles: int = 10                # 0-100 bicycles (0=off)
     ambient_seed: int = 42
+    diverse_traffic: bool = False
     render_radius: float = 150.0
     no_cull: bool = False
     sumo_gui: bool = False            # show sumo-gui alongside the run

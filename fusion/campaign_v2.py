@@ -100,6 +100,7 @@ def _segment(spec, cfg, row, status, record_steps):
         "duration_s": spec.duration, "density": spec.density, "direction": spec.direction,
         "ambient_vehicles": spec.ambient_vehicles, "pedestrians": spec.pedestrians,
         "bicycles": spec.bicycles, "seed": spec.seed, "signals": spec.signals, "note": spec.note,
+        "diverse_traffic": cfg.diverse_traffic,
         "warmup_s": cfg.warmup_s, "rate_hz": cfg.rate_hz,
         "runner_first_frame": status.get("first_frame"),
         "start_frame": row.start_frame, "end_frame": row.end_frame,
@@ -183,7 +184,7 @@ def run_campaign_v2(cfg, log=None, on_event=None, stop_event=None, *, single=Fal
                             directory, scenario=spec.scenario, density=spec.density,
                             duration=duration, direction=spec.direction, ambient_vehicles=spec.ambient_vehicles,
                             pedestrians=spec.pedestrians, bicycles=spec.bicycles, seed=spec.seed,
-                            step_length=delta,
+                            step_length=delta, diverse_traffic=cfg.diverse_traffic,
                         )
                         with open_row_sumo(
                             config, delta, ready_timeout_s=cfg.runner_start_timeout_s,
@@ -191,7 +192,7 @@ def run_campaign_v2(cfg, log=None, on_event=None, stop_event=None, *, single=Fal
                         ) as sumo, open_traffic_row(
                             carla, sumo, scenario=spec.scenario, duration=duration, seed=spec.seed,
                             render_radius=None if cfg.no_cull else cfg.render_radius,
-                            stretch_signals=spec.signals,
+                            stretch_signals=spec.signals, diverse_traffic=cfg.diverse_traffic,
                         ) as row:
                             status.update(pid=sumo.pid, version=sumo.version)
                             if capture is None:
@@ -199,6 +200,7 @@ def run_campaign_v2(cfg, log=None, on_event=None, stop_event=None, *, single=Fal
                                     carla, options, scenario=spec.scenario if single else None,
                                     seed=spec.seed if single else None, sumo_version=sumo.version,
                                     campaign_name=None if single else cfg.name,
+                                    diverse_traffic=cfg.diverse_traffic,
                                 ))
                                 result.capture_dir = str(output_dir)
                                 prepare_capture(carla, capture, stop_event)
@@ -279,6 +281,7 @@ def run_single_v2(cfg, stop_event=None):
     settings = {name: getattr(cfg, name) for name in (
         "radars_south", "radars_north", "radar_height_m", "radar_points_per_second", "rate_hz",
         "label", "postprocess", "scene_cleanup", "clear_trees", "sumo_gui", "render_radius",
+        "diverse_traffic",
         "no_cull", "carla_host", "carla_port", "capture_base_dir", "sync_timeout",
     )}
     campaign = CampaignConfig(runs=[spec], warmup_s=0, engine="v2", **settings)
