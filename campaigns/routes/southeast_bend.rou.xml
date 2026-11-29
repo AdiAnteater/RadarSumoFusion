@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<routes>
+    <vType id="bend_car" vClass="passenger" maxSpeed="9" sigma="0"/>
+    <vType id="bend_cyclist" vClass="bicycle" maxSpeed="5" sigma="0"/>
+    <vehicle id="bend_car_01" type="bend_car" depart="0" departLane="4" departPos="16" departSpeed="7">
+        <route edges="1 8"/>
+    </vehicle>
+    <vehicle id="bend_bicycle_01" type="bend_cyclist" depart="0.5" departLane="3" departPos="27" departSpeed="4">
+        <route edges="1 8"/>
+    </vehicle>
+</routes>

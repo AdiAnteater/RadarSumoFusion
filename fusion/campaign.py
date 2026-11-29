@@ -1,4 +1,7 @@
-"""Campaign orchestrator: several traffic scenarios, one sensor capture.
+"""Dispatch campaigns and implement the legacy multi-row capture path.
+
+The v2 coordinator runs in campaign_v2. The legacy coordinator uses the
+following process sequence.
 
     preflight heal -> scene cleanup -> sensor rig (once)
     -> capture (once, CAMPAIGN MODE: owns the tick, records only the frame
@@ -34,9 +37,16 @@ import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
+from itertools import groupby
+from math import isfinite
 from pathlib import Path
+from xml.etree import ElementTree
 
-from .config import FusionConfig, radar_pps_errors, radar_rig_errors, split_radar_count
+from .campaign_rig import RigSpec
+from .config import (
+    DEFAULT_ENGINE, DEFAULT_RATE_HZ, FusionConfig, radar_pps_errors, radar_rig_errors,
+    split_radar_count, v2_period_errors,
+)
 from . import orchestrator as _orc
 
 SCENARIO_NAMES = {
@@ -64,19 +74,40 @@ class RunSpec:
     seed: int = 42
     signals: str = "green"       # green | static (runner --stretch-signals)
     note: str = ""
+    rig: RigSpec | None = None
+    route_file: str = ""
+    diverse_traffic: bool | None = None
+    site: str = ""
 
     @property
     def scenario_name(self) -> str:
+        if self.route_file:
+            return "Custom SUMO routes"
         return SCENARIO_NAMES.get(self.scenario, f"Scenario {self.scenario}")
+
+    @property
+    def scenario_id(self) -> int:
+        return 0 if self.route_file else self.scenario
 
     def validate(self) -> list:
         errs = []
+        if self.rig is not None:
+            errs.extend(self.rig.errors())
+        if type(self.duration) not in (float, int) or not isfinite(self.duration) or self.duration < 5:
+            errs.append(f"duration must be a finite number >= 5 s (got {self.duration})")
+        if self.diverse_traffic is not None and type(self.diverse_traffic) is not bool:
+            errs.append("diverse_traffic must be true, false or null")
+        if self.route_file:
+            try:
+                if ElementTree.parse(self.route_file).getroot().tag != "routes":
+                    errs.append("SUMO route file must have a <routes> root element")
+            except (OSError, ElementTree.ParseError) as exc:
+                errs.append(f"cannot read SUMO route file {self.route_file}: {exc}")
+            return errs
         if self.scenario not in SCENARIO_NAMES:
             errs.append(f"scenario must be 1-11 (got {self.scenario})")
         if not (1 <= self.density <= 100):
             errs.append(f"density must be 1-100 (got {self.density})")
-        if self.duration < 5:
-            errs.append(f"duration must be >= 5 s (got {self.duration})")
         if self.direction not in ("WB", "EB", "BOTH"):
             errs.append(f"direction must be WB|EB|BOTH (got {self.direction})")
         for name in ("ambient_vehicles", "pedestrians", "bicycles"):
@@ -89,7 +120,13 @@ class RunSpec:
 
     @classmethod
     def from_dict(cls, d: dict) -> "RunSpec":
+        if not isinstance(d, dict):
+            raise ValueError("each campaign run must be a JSON object")
         known = {k: d[k] for k in cls.__dataclass_fields__ if k in d}
+        if known.get("rig") is not None:
+            known["rig"] = RigSpec.from_dict(known["rig"])
+        if "route_file" in known and not isinstance(known["route_file"], str):
+            raise ValueError("route_file must be a path string")
         return cls(**known)
 
 
@@ -98,18 +135,19 @@ class CampaignConfig:
     name: str = ""
     runs: list = field(default_factory=list)       # list[RunSpec]
 
-    # Sensors / clock (campaign-wide: the rig and the tick cannot change mid-capture)
+    # Clock and default rig. A run can replace the rig with world-space sensors.
     radars_south: int = 4
     radars_north: int = 4
     radar_height_m: float = 3.0
     radar_points_per_second: int = 0   # 0 = capture default (15000); see FusionConfig
-    rate_hz: float = 20.0
+    rate_hz: float = DEFAULT_RATE_HZ
     warmup_s: float = 20.0        # per row, not recorded: traffic reaches the stretch
     label: bool = True
     postprocess: bool = True
     scene_cleanup: bool = True
     clear_trees: bool = True
     sumo_gui: bool = False
+    diverse_traffic: bool = False
     render_radius: float = 150.0
     no_cull: bool = False
 
@@ -122,6 +160,7 @@ class CampaignConfig:
     sensor_settle_s: float = 5.0
     cleanup_verify_s: float = 15.0
     runner_start_timeout_s: float = 240.0
+    engine: str = DEFAULT_ENGINE
 
     @property
     def fixed_delta_s(self) -> float:
@@ -131,19 +170,56 @@ class CampaignConfig:
     def radar_count(self) -> int:
         return int(self.radars_south) + int(self.radars_north)
 
+    def rig_description(self, rig: RigSpec | None) -> str:
+        if rig is None:
+            return f"Boulevard · {self.radar_count} radars + RGB"
+        count = len(rig.radars)
+        return f"Custom · {count} radar{'s' if count != 1 else ''}" + (" + RGB" if rig.camera else "")
+
+    def capture_count(self) -> int:
+        return sum(1 for _ in groupby(self.runs, key=lambda run: run.rig))
+
+    def run_diverse_traffic(self, run: RunSpec) -> bool:
+        if run.route_file:
+            return False
+        return self.diverse_traffic if run.diverse_traffic is None else run.diverse_traffic
+
     def validate(self) -> list:
         errs = []
+        if self.engine not in ("legacy", "v2"):
+            errs.append("engine must be legacy or v2")
+        if self.diverse_traffic and self.engine == "legacy":
+            errs.append("diverse traffic requires the v2 engine")
         if not self.runs:
             errs.append("the campaign has no runs")
         for i, r in enumerate(self.runs, 1):
             errs += [f"run {i}: {e}" for e in r.validate()]
-        errs += radar_rig_errors(self.radars_south, self.radars_north, self.radar_height_m)
+            if self.engine == "legacy" and (r.rig is not None or r.route_file or r.diverse_traffic):
+                errs.append(f"run {i}: custom rigs, SUMO routes and diverse traffic require the v2 engine")
+        if not self.runs or any(r.rig is None for r in self.runs):
+            errs += radar_rig_errors(self.radars_south, self.radars_north, self.radar_height_m)
         errs += radar_pps_errors(self.radar_points_per_second)
         if not (1.0 <= self.rate_hz <= 200.0):
             errs.append(f"rate_hz must be 1-200 (got {self.rate_hz})")
-        if self.warmup_s < 0:
+        elif self.engine == "v2":
+            errs.extend(v2_period_errors(self.fixed_delta_s))
+        if self.engine == "v2":
+            errs.extend(self.v2_runtime_errors())
+        elif self.warmup_s < 0:
             errs.append("warm-up must be >= 0 s")
         return errs
+
+    def v2_runtime_errors(self) -> list[str]:
+        errors = []
+        if not 1 <= self.carla_port <= 65535:
+            errors.append("CARLA port must be between 1 and 65535")
+        if not isfinite(self.warmup_s) or self.warmup_s < 0:
+            errors.append("warm-up must be finite and nonnegative")
+        for name in ("sync_timeout", "runner_start_timeout_s"):
+            value = getattr(self, name)
+            if not isfinite(value) or value <= 0:
+                errors.append(f"{name} must be finite and positive")
+        return errors
 
     def fusion_config(self) -> FusionConfig:
         """Adapter so the single-run stage helpers can be reused."""
@@ -169,13 +245,21 @@ class CampaignConfig:
         return d
 
     @classmethod
-    def from_dict(cls, d: dict) -> "CampaignConfig":
+    def from_dict(cls, d: dict, *, base_dir=None) -> "CampaignConfig":
+        if not isinstance(d, dict) or not isinstance(d.get("runs", []), list):
+            raise ValueError("a campaign must contain a JSON object with a runs list")
         known = {k: d[k] for k in cls.__dataclass_fields__ if k in d and k != "runs"}
+        # Campaigns saved before engine selection were legacy runs.
+        known.setdefault("engine", "legacy")
         if ("radars_south" not in d and "radars_north" not in d
                 and d.get("radar_count") is not None):
             known["radars_south"], known["radars_north"] = split_radar_count(d["radar_count"])
         cfg = cls(**known)
         cfg.runs = [RunSpec.from_dict(r) for r in d.get("runs", [])]
+        if base_dir is not None:
+            for run in cfg.runs:
+                if run.route_file:
+                    run.route_file = str((base_dir / Path(run.route_file).expanduser()).resolve())
         return cfg
 
     def save(self, path) -> None:
@@ -183,7 +267,8 @@ class CampaignConfig:
 
     @classmethod
     def load(cls, path) -> "CampaignConfig":
-        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        path = Path(path).resolve()
+        return cls.from_dict(json.loads(path.read_text(encoding="utf-8-sig")), base_dir=path.parent)
 
 
 @dataclass
@@ -194,6 +279,7 @@ class RowOutcome:
     start_frame: int | None = None
     end_frame: int | None = None
     recorded_frames: int = 0
+    capture_dir: str = ""
 
 
 @dataclass
@@ -202,6 +288,7 @@ class CampaignResult:
     capture_dir: str = ""
     error: str = ""
     rows: list = field(default_factory=list)
+    stopped: bool = False
 
 
 # --------------------------------------------------------------------------
@@ -321,11 +408,18 @@ def _stop_runner(proc, stop_file: Path, log, label: str) -> None:
 # --------------------------------------------------------------------------
 
 def run_campaign(cfg: CampaignConfig, log: list | None = None, on_event=None,
-                 stop_event: threading.Event | None = None) -> CampaignResult:
-    """Run every row of ``cfg`` into one capture. ``on_event(dict)`` receives
+                 stop_event: threading.Event | None = None, *, carla_client=None) -> CampaignResult:
+    """Run every row of ``cfg``, starting a new capture when the rig changes. ``on_event(dict)`` receives
     progress (row status / capture state) for a UI; ``stop_event`` ends the
     campaign early (current row truncated, rest skipped, capture still labels).
+    V2 callers can reuse a client connected to the configured CARLA endpoint.
     """
+    if cfg.engine == "v2":
+        from .campaign_v2 import run_campaign_v2
+
+        return run_campaign_v2(cfg, log=log, on_event=on_event, stop_event=stop_event,
+                               carla_client=carla_client)
+
     lg = log if log is not None else []
     say = lambda m: _orc._say(lg, m)  # noqa: E731
     stop_event = stop_event or threading.Event()
@@ -617,6 +711,13 @@ def _write_campaign_record(cfg: CampaignConfig, result: CampaignResult,
     runners = {}
     for p in sorted(control_dir.glob("runner_*.json")):
         runners[p.stem] = _read_json(p)
+    try:
+        write_campaign_record(cfg, result, runners)
+    except OSError as exc:
+        _orc._say(log, f"[campaign] could not write campaign.json: {exc}")
+
+
+def write_campaign_record(cfg: CampaignConfig, result: CampaignResult, runners: dict) -> None:
     record = {
         "campaign": cfg.to_dict(),
         "ok": result.ok,
@@ -625,8 +726,8 @@ def _write_campaign_record(cfg: CampaignConfig, result: CampaignResult,
         "runner_status": runners,
         "written": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
-    try:
-        _write_json_atomic(Path(result.capture_dir) / "campaign.json", record)
-        cfg.save(Path(result.capture_dir) / "campaign_plan.json")
-    except OSError as exc:
-        _orc._say(log, f"[campaign] could not write campaign.json: {exc}")
+    if cfg.engine == "v2":
+        record["stopped"] = result.stopped
+    directory = Path(result.capture_dir)
+    _write_json_atomic(directory / "campaign.json", record)
+    _write_json_atomic(directory / "campaign_plan.json", cfg.to_dict())

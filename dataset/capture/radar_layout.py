@@ -71,17 +71,13 @@ def apply_radar_pitch(radar_positions):
 #
 # Layout: EVERY rig spans the full road (FULL_STRETCH_X_WEST ..
 # FULL_STRETCH_X_EAST); the first and last radar sit on the junction stop lines.
-#   - 8 or more radars in total: each row is spread end to end on its own, so
-#     equal rows pair up across the road (R1 south / R2 north at each station).
-#   - fewer than STAGGER_BELOW_RADARS: the rows are STAGGERED. All radars share
-#     one set of evenly spaced stations and alternate south / north, so 2+2
-#     gives S N S N at x -88.6, -31.4, 25.9, 83.1 (~57 m apart) instead of two
-#     pairs 172 m apart with nothing covered in between.
+# Both rows use the same along-road stations, so equal counts line up in pairs
+# across the road (R1 south / R2 north at each station).
 # No radar may stand on an active road. Each position is checked against the
 # SUMO driving lanes (incl. junction turning lanes); one closer than
 # RADAR_ROAD_CLEARANCE_M to a lane edge is slid along its row to the nearest
 # clear spot. On this boulevard that is the side streets at junction 189
-# (both rows, x -55 .. -39) and junction 841 (y 41.2 row, x 37.5 .. 46.5).
+# (both rows, x -55 .. -39) and junction 841 (north row, x 37.5 .. 46.5).
 # The rig straddles the road: one radar row on the south kerb, one on the north
 # kerb. Every number below is env-tunable so the rig can be nudged live in
 # CARLA without editing code. DATASET_RIG_ANCHOR_X / DATASET_RIG_LENGTH_M
@@ -89,9 +85,9 @@ def apply_radar_pitch(radar_positions):
 # ---------------------------------------------------------------------------
 FULL_STRETCH_X_WEST = -88.6    # west end of edge 18 (junction 719 stop line)
 FULL_STRETCH_X_EAST = 83.1     # east end of edge 21 (junction 532 stop line)
-STAGGER_BELOW_RADARS = 8       # total counts below this stagger the two rows
-# Kept for older imports: the count from which rows are no longer staggered.
-FULL_STRETCH_MIN_RADARS = STAGGER_BELOW_RADARS
+# Kept for older imports. Rows are no longer staggered at any count.
+STAGGER_BELOW_RADARS = 0
+FULL_STRETCH_MIN_RADARS = 8
 
 # Minimum distance (m) from a radar mount to the edge of any driving lane.
 RADAR_ROAD_CLEARANCE_M = 1.0
@@ -108,7 +104,11 @@ RIG_ANCHOR_X = (FULL_STRETCH_X_WEST + FULL_STRETCH_X_EAST) / 2.0   # -2.75
 RIG_ANCHOR_Y = 20.7        # boulevard cross-section mid Y (CARLA world)
 RIG_HEADING_DEG = 0.0      # boulevard direction (0 = +X / east-west)
 RIG_LENGTH_M = FULL_STRETCH_X_EAST - FULL_STRETCH_X_WEST          # 171.7
-RIG_HALF_WIDTH_M = 20.5    # centre -> each radar row (rows ~y0.2 and ~y41.2)
+# Driving lanes span about y 11.4 .. 30.0, so each edge is ~9.3 m from the
+# rig centre. Each row sits RADAR_SETBACK_M outside that edge.
+RADAR_SETBACK_M = 10.0
+ROAD_HALF_WIDTH_M = 9.3
+RIG_HALF_WIDTH_M = ROAD_HALF_WIDTH_M + RADAR_SETBACK_M  # 19.3; rows ~y 1.4 and ~y 40.0
 CAM_HEIGHT_M = 6.5         # camera mount height
 CAM_END_MARGIN_M = 16.0    # camera set-back beyond the stretch end
 # The overview camera stays framed on the ORIGINAL 55 m stretch for every radar
@@ -156,8 +156,11 @@ def uses_full_stretch(count):
 
 
 def staggers_rows(count):
-    """True when a rig of ``count`` radars alternates south / north stations."""
-    return count is not None and int(count) < STAGGER_BELOW_RADARS
+    """Rows always share along-road stations so the two kerbs line up.
+
+    ``count`` is unused. Kept so older callers still import the name.
+    """
+    return False
 
 
 def rig_anchor_from_env(count=None):
@@ -348,8 +351,9 @@ def stretch_radar_positions(south, north=None, height=None):
     """Two-row straddle rig on the monitored stretch.
 
     ``south`` / ``north`` radars are spread along the whole stretch on the
-    south and north kerb (staggered below STAGGER_BELOW_RADARS in total, see
-    above), and moved off any driving lane. Called with a single count
+    south and north kerb. Equal counts share stations, so each south radar
+    lines up with a north radar. A mount that would stand on a driving lane
+    is slid along its row. Called with a single count
     (``north`` omitted), that total is split evenly (south takes the odd one).
 
     Returns {"R1": carla.Transform, ...}. Radars are numbered west to east

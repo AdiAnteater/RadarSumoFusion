@@ -61,11 +61,14 @@ KINDS = ("car", "bicycle", "pedestrian", "truck")
 def actor_kind(kind: str, type_id: str, class_label: str = "") -> str:
     """car / bicycle / pedestrian / truck. type_id is the reliable key for bicycles."""
     type_id = (type_id or "").lower()
+    class_label = (class_label or "").lower()
     if (kind or "").lower() in ("pedestrian", "walker") or type_id.startswith("walker."):
         return "pedestrian"
-    if "crossbike" in type_id or (class_label or "").lower() == "bicycle":
+    if any(token in type_id for token in ("crossbike", "omafiets", "gazelle", "diamondback")) or class_label == "bicycle":
         return "bicycle"
-    if "carlacola" in type_id or (class_label or "").lower() == "truck":
+    if any(token in type_id for token in (
+        "carlacola", "european_hgv", "firetruck", "ambulance", "cybertruck", "fusorosa",
+    )) or "volkswagen.t2" in type_id or class_label in ("truck", "bus", "trailer"):
         return "truck"
     return "car"
 

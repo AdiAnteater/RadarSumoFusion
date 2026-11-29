@@ -111,7 +111,7 @@ clocks cannot drift:
 
 ### Headless
 
-Recommended for dataset campaigns:
+Standard 20 Hz single runs use v2 by default. Pass `--engine legacy` to reproduce a legacy run. Single-run commands with a custom `--rate-hz` or `--tm-port` select legacy when the engine is omitted.
 
 ```
 python run_fusion.py \
@@ -135,7 +135,7 @@ Useful options:
 - `--no-scene-cleanup`
 - `--capture-base-dir PATH`
 - `--carla-port`
-- `--tm-port`
+- `--tm-port` for legacy single runs
 
 Run `python run_fusion.py --help` for the complete option list.
 
@@ -146,19 +146,18 @@ python fusion_gui.py
 ```
 
 The GUI provides configuration for traffic, sensors, and simulation rate, with
-process logs displayed in the console panel.
+process logs displayed in the console panel. New campaigns select **v2**. Saved
+campaigns retain their engine, and older files without an engine field use legacy.
 
 ## Fusion Run Sequence
 
-1. Reset any stale CARLA synchronous-mode state.
-2. Optionally clean the previous scene.
-3. Start the radar/camera sensor rig.
-4. Start dataset capture and make it the CARLA tick owner.
-5. Start the SUMO runner with `--external-tick`.
-6. SUMO advances once per CARLA frame and mirrors traffic.
-7. Capture runs until the requested duration, then labels and post-processes.
-8. Stop the SUMO runner and sensor rig.
-9. Restore CARLA to asynchronous mode.
+1. Connect to an idle asynchronous `Town10HD_Opt` CARLA world and start one sensor rig.
+2. Start a private SUMO session for each scenario or campaign row.
+3. Advance SUMO, mirror actors and signals, then tick CARLA once for that step.
+4. Write sensor data and actor geometry for each confirmed recording frame.
+5. Release the SUMO session and rig, restore CARLA settings, and run enabled offline processing.
+
+[Legacy run sequence](README_FUSION.md)
 
 ## Sensor Rig Configuration
 
@@ -180,14 +179,13 @@ Rig extent:
 - Every rig spans the whole boulevard, junction 719 stop line to junction 532
   stop line, X approximately -88.6 to 83.1 (~172 m, center -2.75). The first and
   last radar sit on the stop lines.
-- 8 or more radars in total: each row is spread end to end, so equal rows pair
-  up across the road.
-- Fewer than 8 radars: the rows are staggered (S N S N ...), e.g. 2 + 2 at
-  x -88.6, -31.4, 25.9, 83.1.
+- Both rows use the same along-road stations, so equal counts line up in
+  pairs across the road.
 - No radar stands on an active road: any position within 1 m of a driving lane
   (the side streets at junctions 189 and 841) slides along its row to the
   nearest clear spot (`DATASET_RADAR_ROAD_CLEARANCE_M`).
-- Y range: approximately 5.4 to 36.0 (radar rows at y 0.2 and 41.2)
+- Driving lanes span about y 11.4 to 30.0. Each radar row sits 10 m outside
+  that edge (rows at y 1.4 and 40.0).
 - The overview camera stays on the original stretch for every radar count.
 
 Spawn exclusion: no SUMO vehicle, bicycle or pedestrian spawns or despawns inside
@@ -206,7 +204,7 @@ the layout code:
 | `DATASET_RIG_ANCHOR_Y`     | 20.7            | Center Y position                  |
 | `DATASET_RIG_HEADING_DEG`  | 0.0             | Rig heading                        |
 | `DATASET_RIG_LENGTH_M`     | 171.7           | Coverage length                    |
-| `DATASET_RIG_HALF_WIDTH_M` | 20.5            | Distance from center to radar rows |
+| `DATASET_RIG_HALF_WIDTH_M` | 19.3            | Distance from center to radar rows (10 m outside the driving lanes) |
 | `DATASET_RIG_HEIGHT_M`     | 3.0             | Radar mounting height              |
 | `DATASET_RADARS_SOUTH`     | 4               | Radars on the south row            |
 | `DATASET_RADARS_NORTH`     | 4               | Radars on the north row            |
@@ -266,9 +264,9 @@ combined runs only merge the caches (`--no-cache` forces a re-read). With
 
 ## Known Issues
 
-### CARLA freezes on consecutive runs
+### Legacy engine freezes on consecutive runs
 
-CARLA can still freeze when a second scenario is started without restarting the
+In legacy mode, CARLA can freeze when a second scenario is started without restarting the
 CARLA server. The end-of-run async reset reduces this but does not eliminate it.
 Run a short visual check before launching long unattended campaigns.
 

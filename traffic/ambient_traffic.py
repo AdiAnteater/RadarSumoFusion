@@ -53,7 +53,7 @@ the zone.
 SPAWN EXCLUSION ZONE
 --------------------
 The radar rig spans the whole boulevard: junction 719 stop line (CARLA x -88.6)
-to junction 532 stop line (x 83.1), between the radar rows (y 0.2 .. 41.2).
+to junction 532 stop line (x 83.1), between the radar rows (y 1.4 .. 40.0).
 No vehicle or pedestrian may spawn or despawn inside that box grown by
 SPAWN_EXCLUSION_MARGIN_M. check_spawn_exclusion() verifies a finished route
 file against it. Mirrors dataset/capture/radar_layout.py -- keep in sync.
@@ -151,8 +151,8 @@ STRETCH_PED_CORRIDORS = [
 # Full radar-monitored road. Mirrors dataset/capture/radar_layout.py.
 RADAR_ZONE_X_WEST = -88.6     # west end of edge 18 (junction 719 stop line)
 RADAR_ZONE_X_EAST = 83.1      # east end of edge 21 (junction 532 stop line)
-RADAR_ZONE_Y_SOUTH = 0.2      # radar row (rig anchor y 20.7 - half width 20.5)
-RADAR_ZONE_Y_NORTH = 41.2     # radar row (rig anchor y 20.7 + half width 20.5)
+RADAR_ZONE_Y_SOUTH = 1.4      # radar row (rig anchor y 20.7 - half width 19.3)
+RADAR_ZONE_Y_NORTH = 40.0     # radar row (rig anchor y 20.7 + half width 19.3)
 SPAWN_EXCLUSION_MARGIN_M = 10.0
 # Boulevard edges fully inside the zone. Never used as an ambient endpoint.
 RADAR_ZONE_EDGES = {"18", "19", "20", "21", "-18", "-19", "-20", "-21"}
@@ -178,6 +178,8 @@ STRETCH_PED_CROSSING_CORRIDORS = [
     ("x_east", "-6 18 19 20 21 -21 -20 -19 -18 -5", 35.0, 45.0),
     ("x_west", "1 2 -21 -20 -19 -18 18 19 20 21 3 0 10", 35.0, 75.0),
 ]
+
+UNMARKED_CROSSING_SHARE = 0.25
 
 # Monitored-stretch midpoint in CARLA world coordinates -- centre of the CARLA
 # render radius (SUMO 108.5,121.5 -> CARLA via x-off 109.34 and the y flip).
@@ -327,7 +329,7 @@ def _flow(fid, vtype, frm, to, vph, duration):
 
 
 def generate_ambient(net_file: str, seed: int, veh_level: int,
-                     ped_level: int, bike_level: int, duration: int) -> str:
+                     ped_level: int, bike_level: int, duration: int, *, unmarked_walks=()) -> str:
     """Build the ambient XML fragment (vTypes + flows + personFlows) to inject
     into <routes>. Levels are 0-100 sliders; 0 disables that class.
 
@@ -380,6 +382,8 @@ def generate_ambient(net_file: str, seed: int, veh_level: int,
         # they are guaranteed to walk past the sensors rather than left to the
         # router's discretion.
         stretch_total = total_ph * PED_STRETCH_SHARE
+        jaywalk_total = stretch_total * UNMARKED_CROSSING_SHARE if unmarked_walks else 0.0
+        stretch_total -= jaywalk_total
         cross_share = ped_crossing_share()
         groups = [(STRETCH_PED_CORRIDORS, stretch_total * (1.0 - cross_share))]
         if cross_share > 0.0:
@@ -393,6 +397,24 @@ def generate_ambient(net_file: str, seed: int, veh_level: int,
                     f'    <personFlow id="ped_stretch_{suffix}" begin="0" '
                     f'end="{duration}" perHour="{per_ph:.1f}" departPos="{dpos:.1f}">\n'
                     f'        <walk edges="{edges}" arrivalPos="{apos:.1f}"/>\n'
+                    f'    </personFlow>'
+                )
+
+        if jaywalk_total > 0.0:
+            # Spread the first departures across sites before repeating a site.
+            # Staggering the flows preserves their aggregate demand even on short runs.
+            sites = list(unmarked_walks)
+            rng.shuffle(sites)
+            directions = [pair if rng.randrange(2) else pair[::-1] for pair in sites]
+            routes = [walk for round_of_routes in zip(*directions) for walk in round_of_routes]
+            for index, (suffix, edges, dpos, apos) in enumerate(routes):
+                begin = index * 3600 / jaywalk_total
+                if begin >= duration:
+                    break
+                lines.append(
+                    f'    <personFlow id="ped_stretch_{suffix}" begin="{begin:.2f}" '
+                    f'end="{duration}" perHour="{jaywalk_total / len(routes):.6f}" departPos="{dpos:.2f}">\n'
+                    f'        <walk edges="{edges}" arrivalPos="{apos:.2f}"/>\n'
                     f'    </personFlow>'
                 )
 

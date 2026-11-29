@@ -17,7 +17,7 @@ CORRECTION_M = 0.05
 # Below this, SUMO barely moved (waiting at a light). The body stays put.
 STOPPED_M = 0.02
 
-# A zebra crossing has to last this many ticks before it is real.
+# A crossing has to last this many ticks before it is real.
 # One lane-id flicker at the kerb does not count.
 CROSSING_COMMIT_TICKS = 3
 
@@ -36,8 +36,7 @@ def is_crossing_lane(lane_id: str) -> bool:
 
 
 def is_zebra_crossing(lane_id: str) -> bool:
-    """True for a SUMO crossing lane (":189_c0_0"). Since build_network.py puts
-    every crossing on a CARLA zebra, SUMO's position on it is on the zebra."""
+    """True for an explicit SUMO crossing lane (":189_c0_0"), marked or unmarked."""
     return bool(lane_id) and bool(_ZEBRA_RE.match(lane_id))
 
 
@@ -87,7 +86,7 @@ def choose_sidewalk_point(raw, nearest, locked, snap_max,
 
 
 def note_crossing(crossing_ticks: int, lane_id: str) -> int:
-    """Consecutive ticks spent on a zebra crossing. A walking area is not a
+    """Consecutive ticks spent on a crossing. A walking area is not a
     crossing: there the walker stays on the CARLA pavement."""
     if is_zebra_crossing(lane_id):
         return crossing_ticks + 1
@@ -147,11 +146,11 @@ def next_pose(raw, sumo_yaw, lane_id, nearest, nearest_lane, state, snap_max,
               correction_m: float = CORRECTION_M,
               stopped_m: float = STOPPED_M,
               commit_ticks: int = CROSSING_COMMIT_TICKS,
-              catchup: float = CATCHUP_FACTOR):
+              catchup: float = CATCHUP_FACTOR, *, follow_crossing_connector=False):
     """Return ``(x, y, yaw, state)`` for this tick.
 
-    On a sidewalk the target is the locked pavement. Once a zebra crossing has
-    lasted ``commit_ticks``, the target is SUMO's position (on the zebra) and
+    On a sidewalk the target is the locked pavement. Once a crossing has
+    lasted ``commit_ticks``, the target is SUMO's position and
     the body walks toward it. The lock is dropped only then, and only once that
     pavement is farther than ``snap_max``.
 
@@ -161,6 +160,9 @@ def next_pose(raw, sumo_yaw, lane_id, nearest, nearest_lane, state, snap_max,
     instead of cutting across the road. With no such point the walker holds
     the pavement it has. The first tick a person appears uses the target
     directly.
+
+    The unmarked crossing's approach and exit follow their SUMO geometry
+    because there is no CARLA zebra for the sidewalk lookup to connect to.
     """
     state = state or {}
     prev_raw = state.get("prev_raw")
@@ -170,7 +172,7 @@ def next_pose(raw, sumo_yaw, lane_id, nearest, nearest_lane, state, snap_max,
     yaw = state.get("yaw")
     sumo_moved = 0.0 if prev_raw is None else _dist(raw, prev_raw)
     crossing_ticks = note_crossing(state.get("crossing_ticks", 0), lane_id)
-    real = crossing_is_real(crossing_ticks, commit_ticks)
+    real = follow_crossing_connector or crossing_is_real(crossing_ticks, commit_ticks)
 
     if real and locked is not None and _dist(locked, raw) > snap_max:
         locked = None

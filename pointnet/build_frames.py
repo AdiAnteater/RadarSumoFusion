@@ -9,7 +9,8 @@ Writes <capture>/pointnet_frames/  (or --out DIR):
     xyz.npy        float32 (P, 3)  world x, y, z of every point (m)
     feat.npy       float16 (P, 4)  radial velocity (m/s, + = receding), rcs (dBsm),
                                    unit line-of-sight from the radar, x and y
-    label.npy      uint8   (P,)    0 background, 1 vehicle, 2 pedestrian, 3 cyclist
+    label.npy      uint8   (P,)    0 background, 1 vehicle, 2 pedestrian, 3 cyclist,
+                                   4 large_vehicle
     instance.npy   int32   (P,)    matched actor id, -1 for background
     frame_ptr.npy  int64   (F+1,)  points of frame i are [frame_ptr[i], frame_ptr[i+1])
     frames.npy     int64   (F, 3)  carla frame number, segment id, scenario id (-1 if none)
@@ -48,11 +49,12 @@ try:
 except ImportError:
     sys.exit("pandas is required: pip install pandas")
 
-CLASS_NAMES = ["background", "vehicle", "pedestrian", "cyclist"]
+CLASS_NAMES = ["background", "vehicle", "pedestrian", "cyclist", "large_vehicle"]
 CLASS_OF = {
-    "car": 1, "truck": 1, "bus": 1, "van": 1, "vehicle": 1,
+    "car": 1, "van": 1, "vehicle": 1,
     "pedestrian": 2, "walker": 2,
     "bicycle": 3, "motorcycle": 3, "bike": 3, "cyclist": 3,
+    "truck": 4, "bus": 4, "trailer": 4, "large_vehicle": 4,
 }
 FEATURE_NAMES = ["v_radial_mps", "rcs_dBsm", "los_x", "los_y"]
 

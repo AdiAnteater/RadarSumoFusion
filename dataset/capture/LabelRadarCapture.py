@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import csv
 import importlib.util
+import json
 import os
 import sys
 import time
@@ -53,8 +54,11 @@ from testing.RadarLabelingTestReport import (
 RADAR_CSV = "radar_data.csv"
 LABELED_CSV = "radar_data_labeled.csv"
 # Added by the labeler: exact world hit point + physical class of every return
-# (vehicle / pedestrian / road / structure / unassigned).
+# (vehicle / large_vehicle / pedestrian / road / structure / unassigned).
 EXTRA_LABEL_COLUMNS = ["hit_world_x_m", "hit_world_y_m", "hit_world_z_m", "return_class"]
+RETURN_CLASS_ORDER = [
+    "vehicle", "large_vehicle", "pedestrian", "road", "structure", "unassigned",
+]
 # Campaign captures (segments.json present) also get these: which campaign row
 # (segment) and which traffic scenario each return belongs to.
 SEGMENT_COLUMNS = ["segment_id", "scenario_id"]
@@ -89,6 +93,21 @@ def _transform_from_row(row: dict) -> carla.Transform:
     )
 
 
+def _radar_limits(capture_dir):
+    meta = capture_dir / "run_meta.json"
+    if not meta.is_file():
+        return {}
+    settings = json.loads(meta.read_text(encoding="utf-8")).get("radar_attributes", {})
+    return {
+        label: {"range_m": attrs["range_m"], "hfov_deg": attrs["horizontal_fov_deg"],
+                "vfov_deg": attrs["vertical_fov_deg"]}
+        for label, attrs in settings.items()
+    }
+
+
+DEFAULT_RADAR_LIMITS = {"range_m": RADAR_MAX_RANGE_M, "hfov_deg": RADAR_HORIZONTAL_FOV_DEG}
+
+
 def auto_margin_from_env() -> bool:
     """DATASET_RADAR_AUTO_MARGIN=1 derives the match margin from this capture's own
     nearest-margin distribution instead of using the constant/env. Default OFF so
@@ -113,6 +132,7 @@ def derive_capture_margins(
     stride: int,
     base_primary: float,
     base_single: float,
+    radar_limits=None,
 ) -> tuple[float, float, dict]:
     """Sampled first pass: build the uncensored nearest-margin histogram and derive
     a primary + single-candidate margin from its trough. The margins passed in only
@@ -122,6 +142,7 @@ def derive_capture_margins(
     import numpy as np
 
     hist = np.zeros(MARGIN_N_BINS, dtype=np.int64)
+    radar_limits = radar_limits or {}
     with radar_path.open(newline="", encoding="utf-8") as rf:
         for row in csv.DictReader(rf):
             if int(row["frame"]) % stride:
@@ -134,8 +155,7 @@ def derive_capture_margins(
                 _transform_from_row(row),
                 _detection_from_row(row),
                 actors,
-                range_m=RADAR_MAX_RANGE_M,
-                hfov_deg=RADAR_HORIZONTAL_FOV_DEG,
+                **radar_limits.get(row["sensor_label"], DEFAULT_RADAR_LIMITS),
                 labelable_min_speed_mps=labelable_min_speed,
                 hit_match_max_margin_m=base_primary,
                 single_candidate_max_margin_m=base_single,
@@ -192,6 +212,7 @@ def label_radar_capture_dir(
     labelable_min_speed = labelable_min_speed_from_env()
     hit_match_margin = radar_hit_match_max_margin_m_from_env()
     single_cand_margin = radar_single_candidate_max_margin_m_from_env()
+    radar_limits = _radar_limits(capture_dir)
     print(
         f"      hit_match_max_margin_m={hit_match_margin:.2f}  "
         f"single_candidate_max_margin_m={single_cand_margin:.2f}  "
@@ -214,6 +235,7 @@ def label_radar_capture_dir(
             stride=stride,
             base_primary=hit_match_margin,
             base_single=single_cand_margin,
+            radar_limits=radar_limits,
         )
         if diag["enough_data"] and diag["suggested_primary_m"] is not None:
             print(
@@ -281,8 +303,7 @@ def label_radar_capture_dir(
                 sensor_transform,
                 _detection_from_row(row),
                 actors,
-                range_m=RADAR_MAX_RANGE_M,
-                hfov_deg=RADAR_HORIZONTAL_FOV_DEG,
+                **radar_limits.get(sensor_label, DEFAULT_RADAR_LIMITS),
                 labelable_min_speed_mps=labelable_min_speed,
                 hit_match_max_margin_m=hit_match_margin,
                 single_candidate_max_margin_m=single_cand_margin,
@@ -436,7 +457,7 @@ def label_radar_capture_dir(
 
 def _write_segment_summary(capture_dir: Path, segments: list, stats: dict) -> None:
     """radar_labeling_qa/segment_summary.{csv,md}: one row per campaign segment."""
-    order = ["vehicle", "pedestrian", "road", "structure", "unassigned"]
+    order = RETURN_CLASS_ORDER
     rows = []
     for seg in segments:
         st = stats.get(seg["segment_id"], {"rows": 0, "with_candidates": 0, "matched": 0,
@@ -476,19 +497,22 @@ def _write_segment_summary(capture_dir: Path, segments: list, stats: dict) -> No
         for r in rows:
             print(f"  seg {r['segment_id']} S{r['scenario']:>2} {r['scenario_name'][:24]:24s} "
                   f"{r['recorded_s']:6.1f}s  {r['returns']:>10,} returns  "
-                  f"veh {r['vehicle_pct']:5.2f}%  ped {r['pedestrian_pct']:5.2f}%  "
+                  f"veh {r['vehicle_pct']:5.2f}%  lrg {r['large_vehicle_pct']:5.2f}%  "
+                  f"ped {r['pedestrian_pct']:5.2f}%  "
                   f"actors {r['unique_actors_labeled']}", flush=True)
 
 
 def _write_return_class_summary(capture_dir: Path, counts: dict, by_sensor: dict, total: int) -> None:
     """Physical breakdown of every return (this is the number that matters for the
     dataset, not the QA 'match rate given candidates')."""
-    order = ["vehicle", "pedestrian", "road", "structure", "unassigned"]
+    order = RETURN_CLASS_ORDER
     lines = ["Return classes (all returns):"]
     for k in order:
         n = counts.get(k, 0)
-        lines.append(f"  {k:11s} {n:>12,}  {100.0 * n / max(total, 1):6.2f}%")
-    lines.append("Per sensor (vehicle / pedestrian / road / structure / unassigned):")
+        lines.append(f"  {k:13s} {n:>12,}  {100.0 * n / max(total, 1):6.2f}%")
+    lines.append(
+        "Per sensor (vehicle / large_vehicle / pedestrian / road / structure / unassigned):"
+    )
     for sensor in sorted(by_sensor):
         per = by_sensor[sensor]
         tot = max(sum(per.values()), 1)

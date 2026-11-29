@@ -15,6 +15,8 @@ from pathlib import Path
 
 MAX_RADARS_PER_SIDE = 16
 SETUP_SCRIPT_NAME = "RadarCameraSetup.py"
+DEFAULT_ENGINE = "v2"
+DEFAULT_RATE_HZ = 20.0
 
 
 def split_radar_count(total: int) -> tuple:
@@ -43,6 +45,13 @@ def radar_pps_errors(pps: int) -> list:
     return []
 
 
+def v2_period_errors(fixed_delta_s: float) -> list[str]:
+    if fixed_delta_s != round(fixed_delta_s, 3):
+        return ["v2 requires a tick period in whole milliseconds. Use 20 Hz (50 ms) "
+                "or select the legacy engine."]
+    return []
+
+
 @dataclass
 class FusionConfig:
     # --- Traffic (SUMO) ---
@@ -54,6 +63,7 @@ class FusionConfig:
     pedestrians: int = 20             # 0-100 pedestrians (0=off)
     bicycles: int = 10                # 0-100 bicycles (0=off)
     ambient_seed: int = 42
+    diverse_traffic: bool = False
     render_radius: float = 150.0
     no_cull: bool = False
     sumo_gui: bool = False            # show sumo-gui alongside the run
@@ -71,7 +81,7 @@ class FusionConfig:
     capture_base_dir: str = ""        # optional override for the output root
 
     # --- Shared clock / CARLA ---
-    rate_hz: float = 20.0             # 20 Hz -> fixed_delta 0.05 s
+    rate_hz: float = DEFAULT_RATE_HZ   # 20 Hz -> fixed_delta 0.05 s
     carla_host: str = "127.0.0.1"
     carla_port: int = 2000
     traffic_manager_port: int = 8000
@@ -110,7 +120,7 @@ class FusionConfig:
         if not (1.0 <= self.rate_hz <= 200.0):
             errs.append(f"rate_hz must be 1-200 (got {self.rate_hz})")
         # CARLA rejects fixed_delta_seconds above ~0.1 s in some builds; keep sane.
-        if self.fixed_delta_s > 0.5:
+        elif self.fixed_delta_s > 0.5:
             errs.append(f"fixed_delta {self.fixed_delta_s}s too large; raise rate_hz")
         self._errors = errs
         return self
