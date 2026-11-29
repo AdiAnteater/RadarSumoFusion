@@ -190,19 +190,52 @@ def _expected_radar_count_from_env() -> int:
 EXPECTED_RADAR_LABELS = {f"R{i}" for i in range(1, _expected_radar_count_from_env() + 1)}
 
 
+# Coarse return_class / PointNet bucket for HGVs vs passenger vehicles.
+LARGE_VEHICLE_CLASSES = frozenset({"truck", "bus", "trailer"})
+
+
 def vehicle_class_from_type_id(type_id):
-    type_lower = type_id.lower()
-    if any(token in type_lower for token in ("firetruck", "ambulance", "truck")):
-        return "truck"
-    if "bus" in type_lower:
-        return "bus"
-    if any(token in type_lower for token in ("motorcycle", "vespa", "yamaha", "kawasaki", "harley")):
+    """Map a CARLA vehicle blueprint id to a physical class label.
+
+    Token matching alone misses this project's traffic blueprints
+    (``carlamotors.carlacola`` truck, ``volkswagen.t2`` bus), which would
+    otherwise be labeled as ordinary cars.
+    """
+    type_lower = (type_id or "").lower()
+    if any(token in type_lower for token in (
+        "motorcycle", "motorbike", "vespa", "yamaha", "kawasaki", "harley", "ninja",
+    )):
         return "motorcycle"
-    if any(token in type_lower for token in ("bicycle", "bike", "crossbike")):
+    if any(token in type_lower for token in (
+        "bicycle", "crossbike", "omafiets", "gazelle", "diamondback",
+    )):
         return "bicycle"
-    if "van" in type_lower:
+    if any(token in type_lower for token in (
+        "firetruck", "ambulance", "carlacola", "european_hgv", "cybertruck",
+        "trailer", "truck",
+    )):
+        return "truck"
+    # volkswagen.t2 is the corridor bus blueprint in traffic.carla_sync;
+    # fusorosa is CARLA's coach bus.
+    if any(token in type_lower for token in ("bus", "fusorosa")) or "volkswagen.t2" in type_lower:
+        return "bus"
+    if any(token in type_lower for token in ("van", "sprinter")):
         return "van"
     return "car"
+
+
+def resolve_actor_class(kind: str, type_id: str, class_label: str = "") -> str:
+    """Prefer a fresh type_id mapping so offline re-labels pick up class fixes."""
+    if (kind or "").lower() == "vehicle":
+        return vehicle_class_from_type_id(type_id)
+    return class_label or ""
+
+
+def return_class_for_match(actor_kind: str, actor_class: str) -> str:
+    """Coarse physical class written on every return."""
+    if (actor_class or "").lower() in LARGE_VEHICLE_CLASSES:
+        return "large_vehicle"
+    return actor_kind or "vehicle"
 
 
 def _capture_name_suffix_from_env() -> str:
@@ -1764,8 +1797,8 @@ def evaluate_radar_detection_label(
             actor_id = ma["id"]
             actor_kind = ma["kind"]
             actor_type_id = ma["type_id"]
-            actor_class = ma["class_label"]
-            actor_snapshot = ma
+            actor_class = resolve_actor_class(actor_kind, actor_type_id, ma.get("class_label", ""))
+            actor_snapshot = {**ma, "class_label": actor_class}
             match_bbox_margin_m = margin
             nearest_bbox_margin_m = margin
 
@@ -1777,7 +1810,7 @@ def evaluate_radar_detection_label(
             legacy_matched = legacy_ma is not None
 
     if matched:
-        return_class = actor_kind or "vehicle"
+        return_class = return_class_for_match(actor_kind, actor_class)
     elif hit_loc.z <= ROAD_SURFACE_MAX_Z_M:
         return_class = "road"
     elif hit_loc.z >= STRUCTURE_MIN_Z_M:

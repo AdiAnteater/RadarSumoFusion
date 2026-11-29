@@ -794,8 +794,12 @@ def get_vehicle_blueprints(world):
 
 def _bp_is_truck(bp) -> bool:
     """Truck/large-vehicle blueprint? Mirrors capture.vehicle_class_from_type_id."""
-    tid = bp.id.lower()
-    return any(tok in tid for tok in ("firetruck", "ambulance", "truck", "carlacola"))
+    from dataset.capture.CaptureRadarCameraData import (
+        LARGE_VEHICLE_CLASSES,
+        vehicle_class_from_type_id,
+    )
+
+    return vehicle_class_from_type_id(bp.id) in LARGE_VEHICLE_CLASSES
 
 
 def split_truck_bps(vehicle_bps):

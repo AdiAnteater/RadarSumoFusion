@@ -1,6 +1,6 @@
 # PointNet with early fusion
 
-Per-point segmentation of the fused radar cloud: background, vehicle, pedestrian, cyclist.
+Per-point segmentation of the fused radar cloud: background, vehicle, pedestrian, cyclist, large_vehicle.
 
 **Early fusion:** for every CARLA frame, the returns of all radars are pooled into one point
 cloud in world coordinates, with no sensor id. PointNet then labels every point.

@@ -2,7 +2,7 @@
 
 Data: folders written by pointnet/build_frames.py (one per capture). Each
 sample is one CARLA frame with the returns of all radars pooled in world
-coordinates. Classes: background, vehicle, pedestrian, cyclist.
+coordinates. Classes: background, vehicle, pedestrian, cyclist, large_vehicle.
 
 Handling the density (about 4,000 fused points per frame):
   * every frame is randomly subsampled to --num-points (default 4096) for

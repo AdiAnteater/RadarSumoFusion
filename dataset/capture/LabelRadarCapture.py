@@ -53,8 +53,11 @@ from testing.RadarLabelingTestReport import (
 RADAR_CSV = "radar_data.csv"
 LABELED_CSV = "radar_data_labeled.csv"
 # Added by the labeler: exact world hit point + physical class of every return
-# (vehicle / pedestrian / road / structure / unassigned).
+# (vehicle / large_vehicle / pedestrian / road / structure / unassigned).
 EXTRA_LABEL_COLUMNS = ["hit_world_x_m", "hit_world_y_m", "hit_world_z_m", "return_class"]
+RETURN_CLASS_ORDER = [
+    "vehicle", "large_vehicle", "pedestrian", "road", "structure", "unassigned",
+]
 # Campaign captures (segments.json present) also get these: which campaign row
 # (segment) and which traffic scenario each return belongs to.
 SEGMENT_COLUMNS = ["segment_id", "scenario_id"]
@@ -436,7 +439,7 @@ def label_radar_capture_dir(
 
 def _write_segment_summary(capture_dir: Path, segments: list, stats: dict) -> None:
     """radar_labeling_qa/segment_summary.{csv,md}: one row per campaign segment."""
-    order = ["vehicle", "pedestrian", "road", "structure", "unassigned"]
+    order = RETURN_CLASS_ORDER
     rows = []
     for seg in segments:
         st = stats.get(seg["segment_id"], {"rows": 0, "with_candidates": 0, "matched": 0,
@@ -476,19 +479,22 @@ def _write_segment_summary(capture_dir: Path, segments: list, stats: dict) -> No
         for r in rows:
             print(f"  seg {r['segment_id']} S{r['scenario']:>2} {r['scenario_name'][:24]:24s} "
                   f"{r['recorded_s']:6.1f}s  {r['returns']:>10,} returns  "
-                  f"veh {r['vehicle_pct']:5.2f}%  ped {r['pedestrian_pct']:5.2f}%  "
+                  f"veh {r['vehicle_pct']:5.2f}%  lrg {r['large_vehicle_pct']:5.2f}%  "
+                  f"ped {r['pedestrian_pct']:5.2f}%  "
                   f"actors {r['unique_actors_labeled']}", flush=True)
 
 
 def _write_return_class_summary(capture_dir: Path, counts: dict, by_sensor: dict, total: int) -> None:
     """Physical breakdown of every return (this is the number that matters for the
     dataset, not the QA 'match rate given candidates')."""
-    order = ["vehicle", "pedestrian", "road", "structure", "unassigned"]
+    order = RETURN_CLASS_ORDER
     lines = ["Return classes (all returns):"]
     for k in order:
         n = counts.get(k, 0)
-        lines.append(f"  {k:11s} {n:>12,}  {100.0 * n / max(total, 1):6.2f}%")
-    lines.append("Per sensor (vehicle / pedestrian / road / structure / unassigned):")
+        lines.append(f"  {k:13s} {n:>12,}  {100.0 * n / max(total, 1):6.2f}%")
+    lines.append(
+        "Per sensor (vehicle / large_vehicle / pedestrian / road / structure / unassigned):"
+    )
     for sensor in sorted(by_sensor):
         per = by_sensor[sensor]
         tot = max(sum(per.values()), 1)
